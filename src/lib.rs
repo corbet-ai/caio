@@ -443,11 +443,15 @@ pub fn read_cache(state_dir: &Path) -> Result<CacheFile> {
 }
 
 fn parse_cache_file(path: &Path) -> Result<CacheFile> {
-    if !path.exists() {
-        return Ok(CacheFile::empty());
-    }
-    let text = fs::read_to_string(path)
-        .with_context(|| format!("cannot read observation cache {}", path.display()))?;
+    // Only a cache that is not there is an empty one: one that cannot be read is an error.
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(CacheFile::empty()),
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("cannot read observation cache {}", path.display()));
+        }
+    };
     if text.trim().is_empty() {
         return Ok(CacheFile::empty());
     }

@@ -121,6 +121,20 @@ fn cache_status_writes_nothing_into_an_existing_state_directory() {
 }
 
 #[test]
+fn a_cache_that_cannot_be_read_is_not_an_empty_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    succeed(&state, &["observe", "--targets", &targets(tmp.path(), &[])]);
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let out = caio(&state, &["cache-status", "--json"]);
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("cannot read observation cache"), "{stderr}");
+}
+
+#[test]
 fn a_reader_that_stops_early_is_not_a_failure() {
     let tmp = tempfile::tempdir().unwrap();
     let state = tmp.path().join("state");
