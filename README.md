@@ -6,6 +6,49 @@ refreshed after runs and evaluations, then stored in `observe-cache.json`
 under the shared `state.lock` that also guards the slot state
 (`slots.json`); the file lock is shared with the `cais` slots.
 
+## The `caio` command
+
+```
+caio observe --targets FILE [--max-age SECS] [--timeout SECS] [--state-dir DIR] [--json]
+caio cache-status [--state-dir DIR] [--json]
+```
+
+`observe` reads every pool in the targets file and keeps the readings in the
+cache. `--max-age` reuses a cached reading younger than that (default `0`: read
+anew); `--timeout` replaces each observer's own time limit. With `--json` it
+prints the observation snapshot of `SCHEMA.md`, otherwise a table. A pool that
+could not be read is reported in the output and does not fail the command.
+
+`cache-status` reads nothing and creates nothing. It shows the cached readings
+with their age and the offers marked exhausted; with `--json` it prints the
+cache document (schema version 2).
+
+Exit codes: `0` success, `1` failure (also a refused targets file), `2` wrong
+usage. The state directory is `--state-dir`, else `$XDG_STATE_HOME/cai`, else
+`$HOME/.local/state/cai`.
+
+The targets file is a JSON array with one object per pool. All fields are
+required except those in `observer`, unknown fields are refused, and a pool may
+appear only once:
+
+```json
+[
+  {
+    "account": "main",
+    "vendor": "example",
+    "pool": "main/models",
+    "unit": "percent",
+    "capacity": 100,
+    "protected_reserve": 15,
+    "observer": { "kind": "command", "argv": ["read-quota"], "timeout_secs": 25 }
+  }
+]
+```
+
+`observer.kind` is `none`, `codexbar`, `agy-usage`, `ccusage`, `opencode-stats`
+or `command`; `provider`, `group`, `argv` and `timeout_secs` are the fields of
+`ObserverConfig` in `src/lib.rs`.
+
 `SCHEMA.md` in this repository is the `cai observe --json` schema v1 contract:
 the top-level object, `PoolObservation`, `WindowReading`, and `ErrorInfo`
 shapes every consumer (desktop bar, web boards, optimiser) reads.
