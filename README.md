@@ -1,10 +1,10 @@
-# cai-o
+# caio
 
 Observation: one reading of what is left on every account's quota pool, cached
 with its age. There is no background timer: readings are taken on demand and
 refreshed after runs and evaluations, then stored in `observe-cache.json`
 under the shared `state.lock` that also guards the slot state
-(`slots.json`); the file lock is shared with the `cai-s` slots.
+(`slots.json`); the file lock is shared with the `cais` slots.
 
 `SCHEMA.md` in this repository is the `cai observe --json` schema v1 contract:
 the top-level object, `PoolObservation`, `WindowReading`, and `ErrorInfo`
@@ -28,7 +28,7 @@ ccid render --repo . --check   # the CI declaration is generated from .ci/ccid.t
 ## Releases
 
 Releases are declared in `.ci/release.toml` and cut on demand as a Forgejo
-release (`v<version>`, forge release only), containing the `cai-o` source
-archive (`cai-o-<version>-src.tar.gz`).
+release (`v<version>`, forge release only), containing the `caio` source
+archive (`caio-<version>-src.tar.gz`).
 
 Licence: LGPL-3.0-only WITH LGPL-3.0-linking-exception (see `LICENSE`).

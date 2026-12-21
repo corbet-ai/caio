@@ -1,5 +1,5 @@
 //! Observation contract tests moved/adapted from `corbet-ai/cai/tests/step3.rs` items 1-2.
-//! These pin the cache/lock contract from `SCHEMA.md` against `cai-o` alone (no `cai-s`/`cai-m`).
+//! These pin the cache/lock contract from `SCHEMA.md` against `caio` alone (no `cais`/`caim`).
 
 use std::collections::HashSet;
 use std::fs;
@@ -11,7 +11,7 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use cai_o::{
+use caio::{
     ErrorKind, ObservationStatus, ObserverConfig, ObserverKind, PoolTarget, StateLock, observe_all,
     observe_with_hooks, read_cached_pool,
 };
@@ -107,7 +107,7 @@ printf 'G1\\tWeekly Limit Remaining\\t85%%\\t2099-01-01T00:00:00Z\\nG1\\tFive Ho
             drop(lock);
 
             // On-disk cache must remain parseable JSON (atomic rename means no torn reads).
-            let raw = fs::read_to_string(cai_o::cache_path(&state_r)).unwrap();
+            let raw = fs::read_to_string(caio::cache_path(&state_r)).unwrap();
             let _: serde_json::Value =
                 serde_json::from_str(&raw).expect("observe-cache.json must stay parseable");
             thread::sleep(Duration::from_millis(5));
@@ -165,7 +165,7 @@ printf 'G1\\tWeekly Limit Remaining\\t85%%\\t2099-01-01T00:00:00Z\\nG1\\tFive Ho
     let last_seen_seq = reader.join().unwrap();
 
     // Final on-disk cache must be parseable and internally consistent.
-    let raw = fs::read_to_string(cai_o::cache_path(&state)).unwrap();
+    let raw = fs::read_to_string(caio::cache_path(&state)).unwrap();
     let disk: serde_json::Value =
         serde_json::from_str(&raw).expect("final observe-cache.json must be parseable");
     assert_eq!(disk["schema_version"], 2);
@@ -195,7 +195,7 @@ fn quota_refusal_marks_offer_exhausted_until_reset_and_recovers_after_expiry() {
     // Adapted from step3 item 2 (observation-side contract only): a quota refusal marks the offer
     // exhausted until reset/retry window, blocks while active, and recovers after expiry.
     // The full "skip without spending an attempt" path through cai run/ledger is re-proven in
-    // slice 04; this pins the cache/lock contract in cai-o alone.
+    // slice 04; this pins the cache/lock contract in caio alone.
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     fs::create_dir_all(&state).unwrap();
@@ -224,7 +224,7 @@ fn quota_refusal_marks_offer_exhausted_until_reset_and_recovers_after_expiry() {
         assert_eq!(ex.observed_epoch, now);
     }
     let disk: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(cai_o::cache_path(&state)).unwrap()).unwrap();
+        serde_json::from_str(&fs::read_to_string(caio::cache_path(&state)).unwrap()).unwrap();
     let ex_disk = &disk["exhausted_offers"]["acc1/m1/a1"];
     assert_eq!(ex_disk["reason"], "quota_exceeded");
     assert_eq!(ex_disk["until_epoch"], reset_epoch);

@@ -1,5 +1,5 @@
 [package]
-name = "cai-o"
+name = "caio"
 version = "0.1.0"
 edition = "2024"
 description = "Observation: quota and activity readings across accounts with age-tracked cache"

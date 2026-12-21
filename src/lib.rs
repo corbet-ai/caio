@@ -1,4 +1,4 @@
-//! `cai-o`: one reading of what is left on every account's quota pool, cached with its age.
+//! `caio`: one reading of what is left on every account's quota pool, cached with its age.
 //!
 //! No background timer: readings are taken on demand (`observe_all`) and refreshed after runs.
 //! Distinct observer commands run once in parallel. Both `observe-cache.json` and `slots.json` are
@@ -657,7 +657,7 @@ fn is_unknown_refresh_failure(entry: &CachedPool) -> bool {
         && entry.error == Some(ErrorInfo::new(ErrorKind::ObserverRefreshFailed))
 }
 
-/// Core locked observation/settlement driver shared by `cai-o` and `cai-s`.
+/// Core locked observation/settlement driver shared by `caio` and `cais`.
 ///
 /// - When settling (`!force_unknown_on_conflict.is_empty()`), acquires per-pool `SettleLocks`
 ///   in sorted order strictly BEFORE `StateLock` so concurrent settlements on the same pool

@@ -8,5 +8,5 @@ version = "Cargo.toml"
 build = ["ccid", "check", "--repo", ".", "--check", "pack"]
 channels = []
 packages = [
-  { registry = "forge", file = "cai-o-{version}-src.tar.gz" },
+  { registry = "forge", file = "caio-{version}-src.tar.gz" },
 ]
