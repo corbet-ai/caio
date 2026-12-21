@@ -45,7 +45,8 @@ sysroot=$(rustc --print sysroot)
 host=$(rustc -vV | sed -n 's/^host: //p')
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 # Build paths end up in panic messages: map every local prefix to a neutral one, so the binary names no machine.
-remap=(--remap-path-prefix="$work=/src" --remap-path-prefix="$sysroot=/rustc")
+# The later of two matching prefixes wins: the cargo home as a whole catches a source directory that does not exist yet here.
+remap=(--remap-path-prefix="$cargo_home=/cargo" --remap-path-prefix="$work=/src" --remap-path-prefix="$sysroot=/rustc")
 for src in "$cargo_home"/registry/src/*/ "$cargo_home"/git/checkouts/; do
   [ -d "$src" ] && remap+=(--remap-path-prefix="${src%/}=/cargo")
 done
