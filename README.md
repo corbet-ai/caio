@@ -71,7 +71,8 @@ ccid render --repo . --check   # the CI declaration is generated from .ci/ccid.t
 ## Releases
 
 Releases are declared in `.ci/release.toml` and cut on demand as a Forgejo
-release (`v<version>`, forge release only), containing the `caio` source
-archive (`caio-<version>-src.tar.gz`).
+release (`v<version>`, forge release only), containing the `caio` program as a
+static x86_64 Linux binary (`caio-v<version>-x86_64-unknown-linux-musl`) and
+the source archive (`caio-<version>-src.tar.gz`).
 
 Licence: LGPL-3.0-only WITH LGPL-3.0-linking-exception (see `LICENSE`).
