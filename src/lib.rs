@@ -19,9 +19,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-pub use cai_h::error::ErrorKind;
-use cai_h::error::{ErrorInfo, classify_exit};
-use cai_h::proc::{self, Outcome, Spec};
+pub use caih::error::ErrorKind;
+use caih::error::{ErrorInfo, classify_exit};
+use caih::proc::{self, Outcome, Spec};
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA_VERSION: u32 = 1;

@@ -5,7 +5,7 @@
 //! - Reset times are parsed strictly as RFC 3339 into epoch seconds, or dropped.
 //! - Unparsable JSON is returned as `ErrorInfo::unparsable(stdout.len())`.
 
-use cai_h::ErrorInfo;
+use caih::ErrorInfo;
 use serde_json::Value;
 
 use crate::{ParsedWindow, time};
@@ -50,7 +50,7 @@ pub fn parse_opencode_stats(stdout: &str) -> Result<usize, ErrorInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cai_h::ErrorKind;
+    use caih::ErrorKind;
 
     #[test]
     fn parses_ccusage_active_block() {

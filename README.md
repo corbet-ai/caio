@@ -11,7 +11,9 @@ the top-level object, `PoolObservation`, `WindowReading`, and `ErrorInfo`
 shapes every consumer (desktop bar, web boards, optimiser) reads.
 `tests/observation_cache.rs` pins the cache/lock contract from `SCHEMA.md`.
 
-This crate also lives, for now, as `o/` inside `corbet-ai/cai`. That copy is
+The `ErrorInfo` and `ErrorKind` shapes and the safe subprocess execution come
+from `corbet-ai/caih`; this crate depends on nothing in `corbet-ai/cai`.
+A copy of this crate still lives as `o/` inside `corbet-ai/cai`. That copy is
 removed once `corbet-ai/cai` switches to depend on this crate instead.
 
 ## Local checks

@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use cai_h::error::{ErrorInfo, ErrorKind, classify_http_code, classify_text_kind};
+use caih::error::{ErrorInfo, ErrorKind, classify_http_code, classify_text_kind};
 use serde_json::Value;
 
 use crate::{MeterKind, ParsedWindow, round1, time};
