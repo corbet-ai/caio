@@ -1,5 +1,6 @@
 //! The `caio` command, run against a stub observer.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -101,6 +102,43 @@ fn cache_status_creates_nothing() {
     let cache: Value = serde_json::from_str(&succeed(&state, &["cache-status", "--json"])).unwrap();
     assert_eq!(cache, json!({"schema_version": 2, "entries": {}}));
     assert!(!state.exists());
+}
+
+#[test]
+fn cache_status_writes_nothing_into_an_existing_state_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let out = caio(&state, &["cache-status", "--json"]);
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0);
+}
+
+#[test]
+fn a_reader_that_stops_early_is_not_a_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    for args in [&["cache-status"][..], &["cache-status", "--json"]] {
+        // A pipe nobody reads any more, as after `| head`.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = Command::new(env!("CARGO_BIN_EXE_caio"))
+            .args(args)
+            .arg("--state-dir")
+            .arg(&state)
+            .stdout(writer)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        assert!(stderr.is_empty(), "{args:?}: {stderr}");
+    }
 }
 
 #[test]

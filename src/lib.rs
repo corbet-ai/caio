@@ -436,6 +436,12 @@ pub fn cached_pool_from_observation(obs: &PoolObservation) -> CachedPool {
     }
 }
 
+/// Read the cache without the state lock, creating nothing: a missing cache is an empty one.
+/// Writers replace the file in one step, so what is read is one whole publication.
+pub fn read_cache(state_dir: &Path) -> Result<CacheFile> {
+    parse_cache_file(&cache_path(state_dir))
+}
+
 fn parse_cache_file(path: &Path) -> Result<CacheFile> {
     if !path.exists() {
         return Ok(CacheFile::empty());

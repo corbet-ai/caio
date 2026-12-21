@@ -1,13 +1,14 @@
 //! `caio`: read the quota pools a targets file declares, and show the cache of those readings.
 
 use std::collections::HashSet;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use caio::{
     CacheFile, DEFAULT_MAX_AGE_SECS, ObservationStatus, ObserverConfig, PoolObservation,
-    PoolTarget, StateLock, now_secs, observe_all, time,
+    PoolTarget, now_secs, observe_all, read_cache, time,
 };
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
@@ -150,28 +151,40 @@ fn left(pool: &PoolObservation) -> String {
 }
 
 /// Columns two spaces apart, the header first.
-fn print_table<const N: usize>(header: [&str; N], rows: &[[String; N]]) {
+fn table<const N: usize>(header: [&str; N], rows: &[[String; N]]) -> String {
     let mut width = header.map(|cell| cell.chars().count());
     for row in rows {
         for (width, cell) in width.iter_mut().zip(row) {
             *width = (*width).max(cell.chars().count());
         }
     }
-    let print = |cells: [&str; N]| {
-        let line: Vec<String> = cells
+    let line = |cells: [&str; N]| {
+        let cells: Vec<String> = cells
             .iter()
             .zip(width)
             .map(|(cell, width)| format!("{cell:<width$}"))
             .collect();
-        println!("{}", line.join("  ").trim_end());
+        format!("{}\n", cells.join("  ").trim_end())
     };
-    print(header);
+    let mut text = line(header);
     for row in rows {
-        print(row.each_ref().map(String::as_str));
+        text.push_str(&line(row.each_ref().map(String::as_str)));
+    }
+    text
+}
+
+/// Write the whole answer. A reader that stops early (`| head`) is not a failure.
+fn emit(text: &str) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => {
+            Err(error).context("cannot write to stdout")
+        }
+        _ => Ok(()),
     }
 }
 
-fn status_of(cache: &CacheFile) {
+fn status_of(cache: &CacheFile) -> String {
     let now = now_secs();
     let mut pools: Vec<_> = cache.entries.iter().collect();
     pools.sort_by_key(|(pool, _)| pool.as_str());
@@ -194,7 +207,7 @@ fn status_of(cache: &CacheFile) {
             ]
         })
         .collect();
-    print_table(["pool", "status", "source", "age", "seq"], &rows);
+    let mut text = table(["pool", "status", "source", "age", "seq"], &rows);
 
     let mut offers: Vec<_> = cache
         .exhausted_offers
@@ -213,9 +226,10 @@ fn status_of(cache: &CacheFile) {
                 ]
             })
             .collect();
-        println!();
-        print_table(["exhausted offer", "until", "reason"], &rows);
+        text.push('\n');
+        text.push_str(&table(["exhausted offer", "until", "reason"], &rows));
     }
+    text
 }
 
 fn run(cli: Cli) -> Result<()> {
@@ -230,8 +244,7 @@ fn run(cli: Cli) -> Result<()> {
             let targets = load_targets(&targets)?;
             let snapshot = observe_all(&targets, &state_dir, max_age, timeout, None)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&snapshot)?);
-                return Ok(());
+                return emit(&format!("{}\n", serde_json::to_string_pretty(&snapshot)?));
             }
             let rows: Vec<[String; 6]> = snapshot
                 .pools
@@ -247,21 +260,18 @@ fn run(cli: Cli) -> Result<()> {
                     ]
                 })
                 .collect();
-            print_table(
+            emit(&table(
                 ["account", "pool", "left", "resets", "age", "source"],
                 &rows,
-            );
+            ))?;
         }
         Command::CacheStatus { json } => {
-            // Asking must not create the state directory.
-            let cache = match StateLock::acquire_if_dir_exists(&state_dir)? {
-                Some(lock) => lock.load_cache()?,
-                None => CacheFile::empty(),
-            };
+            // Asking takes no lock: it creates nothing and works where nothing can be written.
+            let cache = read_cache(&state_dir)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&cache)?);
+                emit(&format!("{}\n", serde_json::to_string_pretty(&cache)?))?;
             } else {
-                status_of(&cache);
+                emit(&status_of(&cache))?;
             }
         }
     }

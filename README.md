@@ -19,7 +19,7 @@ anew); `--timeout` replaces each observer's own time limit. With `--json` it
 prints the observation snapshot of `SCHEMA.md`, otherwise a table. A pool that
 could not be read is reported in the output and does not fail the command.
 
-`cache-status` reads nothing and creates nothing. It shows the cached readings
+`cache-status` runs no observer, takes no lock and creates nothing. It shows the cached readings
 with their age and the offers marked exhausted; with `--json` it prints the
 cache document (schema version 2).
 
