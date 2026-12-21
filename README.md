@@ -9,6 +9,7 @@ under the shared `state.lock` that also guards the slot state
 `SCHEMA.md` in this repository is the `cai observe --json` schema v1 contract:
 the top-level object, `PoolObservation`, `WindowReading`, and `ErrorInfo`
 shapes every consumer (desktop bar, web boards, optimiser) reads.
+`tests/observation_cache.rs` pins the cache/lock contract from `SCHEMA.md`.
 
 This crate also lives, for now, as `o/` inside `corbet-ai/cai`. That copy is
 removed once `corbet-ai/cai` switches to depend on this crate instead.
