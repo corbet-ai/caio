@@ -1,0 +1,12 @@
+schema = 1
+
+# One program, the repository: one version (the package's), one tag `v<version>`, forge release only (no external registry).
+[[program]]
+name = "caio"
+kind = "library"
+version = "Cargo.toml"
+build = ["ccid", "check", "--repo", ".", "--check", "pack"]
+channels = []
+packages = [
+  { registry = "forge", file = "cai-o-{version}-src.tar.gz" },
+]

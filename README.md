@@ -22,4 +22,10 @@ cargo test --locked
 ccid render --repo . --check   # the CI declaration is generated from .ci/ccid.toml
 ```
 
+## Releases
+
+Releases are declared in `.ci/release.toml` and cut on demand as a Forgejo
+release (`v<version>`, forge release only), containing the `cai-o` source
+archive (`cai-o-<version>-src.tar.gz`).
+
 Licence: LGPL-3.0-only WITH LGPL-3.0-linking-exception (see `LICENSE`).
