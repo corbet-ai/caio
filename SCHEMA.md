@@ -49,7 +49,7 @@ and RFC 3339 timestamps are always derived at read-out.
 
 | Field | Type | Description |
 |---|---|---|
-| `kind` | string (enum) | Fixed error category (`start_failed`, `timed_out`, `non_zero_exit`, `killed_by_signal`, `rate_limit`, `payment_required`, `quota_exceeded`, `auth_error`, `network_error`, `unparsable`, `observer_missing_binary`, `observer_misconfigured`, `observer_task_failed`, `observer_provider_missing`, `observer_group_missing`, `observer_provider_error`, `observer_refresh_failed`, ...). |
+| `kind` | string (enum) | Fixed error category (`start_failed`, `timed_out`, `non_zero_exit`, `killed_by_signal`, `rate_limit`, `payment_required`, `quota_exceeded`, `auth_error`, `network_error`, `unparsable`, `observer_missing_binary`, `observer_misconfigured`, `observer_task_failed`, `observer_provider_missing`, `observer_group_missing`, `observer_provider_error`, `observer_refresh_failed`, ...). A kind added later is read as `other` and written back under its name; `unsupported` is read, and written as `harness_error` until every reader knows it. |
 | `exit_code` | integer \| null | Process exit code when applicable; omitted when absent. |
 | `length` | integer \| null | Byte length of unparsable output when `kind == "unparsable"`; omitted when absent. |
 
