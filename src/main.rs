@@ -62,11 +62,26 @@ struct Target {
     observer: ObserverConfig,
 }
 
+/// The entries of a targets file. The file is the caller's own: a field this command does not
+/// know is a mistake there, also inside `observer`, which others read more leniently.
+fn parse_targets(text: &str) -> Result<Vec<Target>> {
+    let mut unknown = None;
+    let mut json = serde_json::Deserializer::from_str(text);
+    let targets = serde_ignored::deserialize(&mut json, |path| {
+        unknown.get_or_insert_with(|| path.to_string());
+    })?;
+    json.end()?;
+    if let Some(field) = unknown {
+        bail!("unknown field at {field}");
+    }
+    Ok(targets)
+}
+
 fn load_targets(path: &Path) -> Result<Vec<PoolTarget>> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("cannot read targets {}", path.display()))?;
-    let targets: Vec<Target> = serde_json::from_str(&text)
-        .with_context(|| format!("malformed targets {}", path.display()))?;
+    let targets =
+        parse_targets(&text).with_context(|| format!("malformed targets {}", path.display()))?;
     let mut pools = HashSet::new();
     for target in &targets {
         for (name, value) in [

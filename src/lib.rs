@@ -58,8 +58,11 @@ impl ObserverKind {
 }
 
 /// Declared observer configuration attached to an account pool.
+///
+/// A field this version does not know is passed over, for an added field to hold no reader of
+/// an account file up: such a reader gives the notice. A file's owner, and `caio observe
+/// --targets`, refuse it themselves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ObserverConfig {
     #[serde(default)]
     pub kind: ObserverKind,

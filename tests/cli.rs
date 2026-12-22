@@ -171,7 +171,26 @@ fn wrong_targets_fail_with_one_and_wrong_usage_with_two() {
     let unknown = tmp.path().join("unknown.json");
     std::fs::write(&unknown, r#"[{"surprise": 1}]"#).unwrap();
     fails(&unknown.display().to_string(), "unknown field");
+    let inside = tmp.path().join("inside.json");
+    std::fs::write(
+        &inside,
+        r#"[{"account":"a","vendor":"v","pool":"a/p","unit":"percent","capacity":1,
+             "protected_reserve":0,"observer":{"kind":"none","added":1}}]"#,
+    )
+    .unwrap();
+    fails(
+        &inside.display().to_string(),
+        "unknown field at 0.observer.added",
+    );
     assert!(!state.exists(), "a refused file reads nothing");
 
     assert_eq!(caio(&state, &["observe"]).status.code(), Some(2));
+}
+
+/// An account file is another repository's: its reader passes over what it does not know.
+#[test]
+fn an_observer_of_an_account_takes_an_added_field() {
+    let observer: caio::ObserverConfig =
+        serde_json::from_str(r#"{"kind":"none","added":1}"#).unwrap();
+    assert_eq!(observer.kind, caio::ObserverKind::None);
 }
