@@ -1174,6 +1174,40 @@ mod tests {
     }
 
     #[test]
+    fn a_cache_with_a_newer_error_kind_is_still_read() {
+        let pool = |kind| CachedPool {
+            seq: 1,
+            observed_epoch: 1,
+            source: ObserverKind::Command,
+            status: ObservationStatus::Error,
+            windows: Vec::new(),
+            error: Some(ErrorInfo::new(kind)),
+        };
+        let mut cache = CacheFile::empty();
+        cache.entries.insert("a".into(), pool(ErrorKind::TimedOut));
+        cache.entries.insert("b".into(), pool(ErrorKind::AuthError));
+        cache.mark_offer_exhausted("o".into(), 2, 1, ErrorKind::RateLimit);
+        let text = serde_json::to_string(&cache)
+            .unwrap()
+            .replace("timed_out", "unsupported")
+            .replace("auth_error", "some_later_kind")
+            .replace("rate_limit", "another_later_kind");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("observe-cache.json");
+        std::fs::write(&path, text).unwrap();
+        let read = parse_cache_file(&path).unwrap();
+        let kind = |key: &str| read.entries[key].error.map(|e| e.kind);
+        assert_eq!(kind("a"), Some(ErrorKind::Unsupported));
+        assert!(
+            matches!(kind("b"), Some(ErrorKind::Other(name)) if name.as_str() == "some_later_kind")
+        );
+        assert!(
+            matches!(read.exhausted_offers["o"].reason, ErrorKind::Other(name) if name.as_str() == "another_later_kind")
+        );
+    }
+
+    #[test]
     fn deduplicates_shared_command_and_uses_own_labels() {
         let dir = tempfile::tempdir().unwrap();
         let counter = dir.path().join("calls");
