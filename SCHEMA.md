@@ -28,7 +28,7 @@ and RFC 3339 timestamps are always derived at read-out.
 | `capacity` | number | Full pool capacity in `unit`. |
 | `protected_reserve` | number | Minimum remaining balance reservations must never dip below. |
 | `left` | number \| null | Binding (lowest) remaining balance across `windows`, or `null` when unavailable. |
-| `resets_at` | string \| null | Canonical RFC 3339 UTC reset time of the binding window, or `null` if absent or unparsable. |
+| `resets_at` | string \| null | Canonical RFC 3339 UTC reset time of the binding window (or first window with one when none has `left`), or `null` if absent or unparsable. |
 | `observed_at` | string (RFC 3339 UTC) | Effective time of the reading (`min(provider_updated_at, fetch_completed_at)` when provider reports a valid timestamp, otherwise `fetch_completed_at`). |
 | `age_secs` | integer | Exact seconds elapsed: `generated_at - observed_at`. |
 | `source` | string | Reader that produced the reading: `codexbar`, `agy-usage`, `ccusage`, `opencode-stats`, `command`, or `none`. |

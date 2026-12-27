@@ -127,7 +127,12 @@ fn a_cache_that_cannot_be_read_is_not_an_empty_one() {
     succeed(&state, &["observe", "--targets", &targets(tmp.path(), &[])]);
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o000)).unwrap();
     let out = caio(&state, &["cache-status", "--json"]);
+    // Root looks into a locked folder all the same.
+    let root = std::fs::read_dir(&state).is_ok();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if root {
+        return;
+    }
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -193,4 +198,140 @@ fn an_observer_of_an_account_takes_an_added_field() {
     let observer: caio::ObserverConfig =
         serde_json::from_str(r#"{"kind":"none","added":1}"#).unwrap();
     assert_eq!(observer.kind, caio::ObserverKind::None);
+}
+
+fn program(path: &Path, body: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Observe one `codexbar` pool with a stand-in that prints `usage` found on `PATH`, started
+/// in a directory that holds another program under `.tools/`.
+fn codexbar_pool(usage: &str) -> Value {
+    let tmp = tempfile::tempdir().unwrap();
+    let (bin, work) = (tmp.path().join("bin"), tmp.path().join("work"));
+    program(&bin.join("codexbar"), &format!("printf '%s' '{usage}'"));
+    program(
+        &work.join(".tools/codexbar/CodexBarCLI"),
+        r#"printf '%s' '[{"provider":"claude","usage":{"primary":{"usedPercent":0}}}]'"#,
+    );
+    let targets = work.join("targets.json");
+    std::fs::write(
+        &targets,
+        serde_json::to_vec(&json!([{
+            "account": "acc", "vendor": "v", "pool": "acc/c", "unit": "percent",
+            "capacity": 100, "protected_reserve": 10,
+            "observer": {"kind": "codexbar", "provider": "claude"},
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_caio"))
+        .args([
+            "observe",
+            "--json",
+            "--targets",
+            "targets.json",
+            "--state-dir",
+        ])
+        .arg(tmp.path().join("state"))
+        .current_dir(&work)
+        .env("PATH", &bin)
+        .env_remove("CAI_CODEXBAR_BIN")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let snapshot: Value = serde_json::from_slice(&out.stdout).unwrap();
+    snapshot["pools"][0].clone()
+}
+
+#[test]
+fn codexbar_comes_from_the_path_not_from_the_current_directory() {
+    let pool =
+        codexbar_pool(r#"[{"provider":"claude","usage":{"primary":{"remainingPercent":40}}}]"#);
+    assert_eq!(pool["status"], "ok", "{pool}");
+    assert_eq!(pool["left"], 40.0, "{pool}");
+}
+
+#[test]
+fn a_percentage_outside_the_scale_is_no_balance() {
+    for key in ["remainingPercent", "usedPercent"] {
+        for value in [150, -10] {
+            let pool = codexbar_pool(&format!(
+                r#"[{{"provider":"claude","usage":{{"primary":{{"{key}":{value}}},"secondary":{{"{key}":50}}}}}}]"#
+            ));
+            assert_eq!(pool["status"], "error", "{key}={value}: {pool}");
+            assert!(pool["left"].is_null(), "{key}={value}: {pool}");
+        }
+    }
+    for (used, expected) in [(0, 100.0), (60, 40.0), (100, 0.0)] {
+        let pool = codexbar_pool(&format!(
+            r#"[{{"provider":"claude","usage":{{"primary":{{"usedPercent":{used}}}}}}}]"#
+        ));
+        assert_eq!(pool["status"], "ok", "usedPercent={used}: {pool}");
+        assert_eq!(pool["left"], expected, "usedPercent={used}: {pool}");
+    }
+}
+
+#[test]
+fn a_reset_time_without_a_balance_is_no_meter() {
+    let pool = codexbar_pool(
+        r#"[{"provider":"claude","usage":{"primary":{"resetsAt":"2099-01-01T00:00:00Z"}}}]"#,
+    );
+    assert_eq!(pool["status"], "no_meter", "{pool}");
+    assert!(pool["left"].is_null(), "{pool}");
+}
+
+/// A reading whose time cannot be read is not a fresh one.
+#[test]
+fn an_unreadable_reading_time_gives_no_balance() {
+    let read = |observed_at: &str, age_secs: u64| {
+        let obs: caio::PoolObservation = serde_json::from_value(json!({
+            "account": "acc", "vendor": "v", "pool": "acc/p", "unit": "percent",
+            "capacity": 100.0, "protected_reserve": 10.0,
+            "source": "command", "status": "ok", "left": 80.0,
+            "observed_at": observed_at, "age_secs": age_secs, "windows": [],
+        }))
+        .unwrap();
+        caio::cached_pool_from_observation(&obs)
+    };
+    for bad in ["", "yesterday"] {
+        let before = caio::now_secs();
+        let entry = read(bad, 600);
+        let after = caio::now_secs();
+        assert_eq!(entry.status, caio::ObservationStatus::Error, "{bad:?}");
+        assert!(entry.windows.is_empty(), "{bad:?}");
+        assert_eq!(
+            entry.error.map(|e| e.kind),
+            Some(caio::ErrorKind::Unparsable),
+            "{bad:?}"
+        );
+        assert!(
+            (before..=after).contains(&entry.observed_epoch),
+            "{bad:?}: {} not in {before}..={after}",
+            entry.observed_epoch
+        );
+    }
+    let entry = read("2026-12-20T20:00:00Z", 0);
+    assert_eq!(entry.status, caio::ObservationStatus::Ok);
+    assert_eq!(caio::binding_left(&entry.windows), Some(80.0));
+    assert_eq!(
+        entry.observed_epoch,
+        caio::time::parse_rfc3339("2026-12-20T20:00:00Z").unwrap()
+    );
+
+    let before = caio::now_secs();
+    let aged = read(&caio::time::format_rfc3339(before), 600);
+    let after = caio::now_secs();
+    assert_eq!(aged.status, caio::ObservationStatus::Ok);
+    assert!(
+        (before.saturating_sub(600)..=after.saturating_sub(600)).contains(&aged.observed_epoch),
+        "aged observed_epoch {}",
+        aged.observed_epoch
+    );
 }

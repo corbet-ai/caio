@@ -356,7 +356,11 @@ impl StateLock {
     /// Acquire the exclusive state lock only if `state_dir` already exists (for read-only queries
     /// that must not create the state directory).
     pub fn acquire_if_dir_exists(state_dir: &Path) -> Result<Option<Self>> {
-        if !state_dir.exists() {
+        // Only "not there" means none: `exists()` also answers false when it may not look.
+        let there = state_dir
+            .try_exists()
+            .with_context(|| format!("cannot look at {}", state_dir.display()))?;
+        if !there {
             return Ok(None);
         }
         Ok(Some(Self::acquire(state_dir)?))
@@ -400,9 +404,11 @@ pub fn binding_left(windows: &[ParsedWindow]) -> Option<f64> {
 /// Convert a `PoolObservation` (e.g. from test callbacks) into a `CachedPool` entry.
 pub fn cached_pool_from_observation(obs: &PoolObservation) -> CachedPool {
     let now = now_secs();
-    let observed_epoch = time::parse_rfc3339(&obs.observed_at)
-        .unwrap_or(now)
-        .min(now.saturating_sub(obs.age_secs));
+    let read_at = time::parse_rfc3339(&obs.observed_at);
+    // Without a readable time the age of a balance is unknown, so it must not pass as fresh.
+    // The entry is then an error, dated now like every other error.
+    let undated = read_at.is_none() && obs.status == ObservationStatus::Ok;
+    let observed_epoch = read_at.unwrap_or(now).min(now.saturating_sub(obs.age_secs));
     let source = match obs.source.as_str() {
         "codexbar" => ObserverKind::Codexbar,
         "agy-usage" => ObserverKind::AgyUsage,
@@ -429,14 +435,21 @@ pub fn cached_pool_from_observation(obs: &PoolObservation) -> CachedPool {
     } else {
         Vec::new()
     };
-    CachedPool {
+    let mut entry = CachedPool {
         seq: 0,
         observed_epoch,
         source,
         status: obs.status,
         windows,
         error: obs.error,
+    };
+    if undated {
+        entry.observed_epoch = now;
+        entry.status = ObservationStatus::Error;
+        entry.windows = Vec::new();
+        entry.error = Some(ErrorInfo::new(ErrorKind::Unparsable));
     }
+    entry
 }
 
 /// Read the cache without the state lock, creating nothing: a missing cache is an empty one.
@@ -1106,6 +1119,16 @@ fn interpret_target(
                         entry.error = Some(err);
                         return (t.pool.clone(), entry);
                     }
+                    // A percentage off the scale says nothing about what is left. Refuse the
+                    // whole reading: dropping one window could leave a better looking one.
+                    if p.windows
+                        .iter()
+                        .any(|w| w.left.is_some_and(|l| !(0.0..=100.0).contains(&l)))
+                    {
+                        entry.status = ObservationStatus::Error;
+                        entry.error = Some(ErrorInfo::unparsable(out.stdout.len()));
+                        return (t.pool.clone(), entry);
+                    }
                     if p.windows.is_empty() {
                         entry.status = ObservationStatus::NoMeter;
                         return (t.pool.clone(), entry);
@@ -1113,8 +1136,13 @@ fn interpret_target(
                     if let Some(provider_ep) = p.updated_at_epoch {
                         entry.observed_epoch = provider_ep.min(outcome.completed_at);
                     }
+                    // A reset time alone is no meter.
+                    entry.status = if binding_left(&p.windows).is_some() {
+                        ObservationStatus::Ok
+                    } else {
+                        ObservationStatus::NoMeter
+                    };
                     entry.windows = p.windows;
-                    entry.status = ObservationStatus::Ok;
                 }
                 Err(e) => {
                     entry.status = ObservationStatus::Error;
@@ -1769,5 +1797,22 @@ mod tests {
         assert_eq!(snap2.pools[0].windows[1].meter, Some(MeterKind::FiveHour));
         assert_eq!(snap2.pools[1].windows[0].meter, Some(MeterKind::Week));
         assert_eq!(snap2.pools[1].windows[1].meter, Some(MeterKind::FiveHour));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_directory_that_cannot_be_looked_at_is_not_a_missing_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("outer");
+        let state = outer.join("state");
+        assert!(StateLock::acquire_if_dir_exists(&state).unwrap().is_none());
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::set_permissions(&outer, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let looked = StateLock::acquire_if_dir_exists(&state).map(|l| l.is_some());
+        // Root looks into a locked folder all the same.
+        let root = std::fs::read_dir(&outer).is_ok();
+        std::fs::set_permissions(&outer, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(root || looked.is_err(), "{looked:?}");
     }
 }

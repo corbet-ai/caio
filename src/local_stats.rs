@@ -40,11 +40,10 @@ pub fn parse_ccusage_active_block(stdout: &str) -> Result<Option<ParsedWindow>, 
 pub fn parse_opencode_stats(stdout: &str) -> Result<usize, ErrorInfo> {
     let val: Value =
         serde_json::from_str(stdout.trim()).map_err(|_| ErrorInfo::unparsable(stdout.len()))?;
-    let count = val
-        .get("models")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-    Ok(count)
+    let Some(models) = val.get("models").and_then(Value::as_array) else {
+        return Err(ErrorInfo::unparsable(stdout.len()));
+    };
+    Ok(models.len())
 }
 
 #[cfg(test)]
@@ -77,5 +76,10 @@ mod tests {
     fn parses_opencode_stats() {
         let json = r#"{"models":[{"model":{"id":"deepseek-v4.1-flash"}}]}"#;
         assert_eq!(parse_opencode_stats(json).unwrap(), 1);
+        assert_eq!(parse_opencode_stats(r#"{"models":[]}"#).unwrap(), 0);
+        for wrong in [r#"{"error":"unauthorized"}"#, "null", r#"{"models":1}"#] {
+            let err = parse_opencode_stats(wrong).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::Unparsable, "{wrong}");
+        }
     }
 }

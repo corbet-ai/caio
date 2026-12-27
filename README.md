@@ -14,7 +14,7 @@ caio cache-status [--state-dir DIR] [--json]
 ```
 
 `observe` reads every pool in the targets file and keeps the readings in the
-cache. `--max-age` reuses a cached reading younger than that (default `0`: read
+cache. `--max-age` reuses a cached reading no older than that (default `0`: read
 anew); `--timeout` replaces each observer's own time limit. With `--json` it
 prints the observation snapshot of `SCHEMA.md`, otherwise a table. A pool that
 could not be read is reported in the output and does not fail the command.
@@ -25,7 +25,7 @@ cache document (schema version 2).
 
 Exit codes: `0` success, `1` failure (also a refused targets file), `2` wrong
 usage. The state directory is `--state-dir`, else `$XDG_STATE_HOME/cai`, else
-`$HOME/.local/state/cai`.
+`$HOME/.local/state/cai`, else `.cai-state`.
 
 The targets file is a JSON array with one object per pool. All fields are
 required except those in `observer`, unknown fields are refused, and a pool may

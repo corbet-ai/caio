@@ -48,10 +48,6 @@ pub fn find_binary(repo_root: Option<&std::path::Path>) -> Option<PathBuf> {
             return Some(local);
         }
     }
-    let cwd_local = PathBuf::from(".tools/codexbar/CodexBarCLI");
-    if cwd_local.is_file() {
-        return Some(cwd_local);
-    }
     if let Ok(path) = std::env::var("PATH") {
         for dir in path.split(':') {
             let dir = dir.trim();
@@ -205,7 +201,7 @@ pub fn parse_dashboard_json(stdout: &str) -> Result<Vec<ProviderReading>, ErrorI
                     .or_else(|| {
                         w.get("usedPercent")
                             .and_then(Value::as_f64)
-                            .map(|u| (100.0 - u).clamp(0.0, 100.0))
+                            .map(|u| 100.0 - u)
                     })
                     .filter(|v| v.is_finite())
                     .map(round1);
@@ -239,7 +235,7 @@ fn window_from_usage_obj(w: &Value, default_meter: Option<MeterKind>) -> Option<
     let used = w.get("usedPercent").and_then(Value::as_f64);
     let rem = w.get("remainingPercent").and_then(Value::as_f64);
     let left = rem
-        .or_else(|| used.map(|u| (100.0 - u).clamp(0.0, 100.0)))
+        .or_else(|| used.map(|u| 100.0 - u))
         .filter(|v| v.is_finite())
         .map(round1);
     let resets_at_epoch = w
@@ -344,5 +340,25 @@ mod tests {
         );
         assert_eq!(rows[0].windows[1].left, Some(89.0));
         assert_eq!(rows[0].windows[1].resets_at_epoch, None);
+    }
+
+    #[test]
+    fn dashboard_used_percent_is_not_clamped() {
+        let json = r#"{
+          "schemaVersion": 1,
+          "providers": [{
+            "id": "claude",
+            "windows": [
+              {"kind": "session", "usedPercent": -10},
+              {"kind": "weekly", "usedPercent": 150},
+              {"kind": "session", "usedPercent": 60}
+            ],
+            "error": null
+          }]
+        }"#;
+        let rows = parse_dashboard_json(json).unwrap();
+        assert_eq!(rows[0].windows[0].left, Some(110.0));
+        assert_eq!(rows[0].windows[1].left, Some(-50.0));
+        assert_eq!(rows[0].windows[2].left, Some(40.0));
     }
 }
