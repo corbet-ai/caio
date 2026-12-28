@@ -9,7 +9,7 @@
 pub mod agy;
 pub mod codexbar;
 pub mod local_stats;
-pub mod time;
+pub use caih::time;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -821,34 +821,6 @@ where
     unreachable!("observe_with_hooks always returns on the final attempt")
 }
 
-/// Force-refresh `pool_ids` (used after runs and evaluations), then assemble a full snapshot over
-/// `targets` where untouched pools reuse cache ONLY within their declared `max_age_secs`.
-pub fn refresh_pools(
-    targets: &[PoolTarget],
-    pool_ids: &[&str],
-    state_dir: &Path,
-    timeout_override: Option<u64>,
-    repo_root: Option<&Path>,
-) -> Result<ObservationSnapshot> {
-    let want: HashSet<&str> = pool_ids.iter().copied().collect();
-    observe_with_hooks(
-        targets,
-        state_dir,
-        |t| {
-            if want.contains(t.pool.as_str()) {
-                0
-            } else {
-                t.max_age_secs
-            }
-        },
-        timeout_override,
-        repo_root,
-        |_, _| Ok(()),
-        |_, _| Ok(()),
-        &HashSet::new(),
-    )
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum FetchKey {
     Command(Vec<String>),
@@ -1362,54 +1334,6 @@ mod tests {
     }
 
     #[test]
-    fn refresh_pools_does_not_reuse_stale_untouched_pool() {
-        // Finding 6 regression: refresh_pools must respect untouched pool's max_age_secs rather
-        // than passing u64::MAX.
-        let dir = tempfile::tempdir().unwrap();
-        let counter_b = dir.path().join("b_calls");
-        let t_a = target("acc/a", "GA", "printf 'GA\\tW\\t40%%\\t\\n'");
-        let mut t_b = target(
-            "acc/b",
-            "GB",
-            &format!(
-                "echo 1 >> {}; printf 'GB\\tW\\t77%%\\t\\n'",
-                counter_b.display()
-            ),
-        );
-        t_b.max_age_secs = 60;
-
-        // Seed cache with an old entry for acc/b (age 300s > max_age_secs=60).
-        let old_ep = now_secs().saturating_sub(300);
-        let old_entry = CachedPool {
-            seq: 0,
-            observed_epoch: old_ep,
-            source: ObserverKind::AgyUsage,
-            status: ObservationStatus::Ok,
-            windows: vec![ParsedWindow {
-                meter: None,
-                left: Some(12.0),
-                resets_at_epoch: None,
-            }],
-            error: None,
-        };
-        {
-            let lock = StateLock::acquire(dir.path()).unwrap();
-            let mut cache = lock.load_cache().unwrap();
-            cache.publish_entry("acc/b".to_owned(), old_entry);
-            lock.save_cache(&cache).unwrap();
-        }
-
-        let snap = refresh_pools(&[t_a, t_b], &["acc/a"], dir.path(), None, None).unwrap();
-        assert_eq!(snap.pools[0].left, Some(40.0));
-        // acc/b was older than max_age_secs=60 so it must have been refreshed to 77.0.
-        assert_eq!(snap.pools[1].left, Some(77.0));
-        assert_eq!(
-            std::fs::read_to_string(&counter_b).unwrap().lines().count(),
-            1
-        );
-    }
-
-    #[test]
     fn old_provider_reading_keeps_true_age_and_observed_never_exceeds_generated() {
         // Finding 11 regression: provider updatedAt 1200s ago must yield age_secs >= 1200 (never 0)
         // and observed_at <= generated_at.
@@ -1616,7 +1540,17 @@ mod tests {
                 ),
             );
             let t_b = target("acc/b", "GB", "exit 99"); // cached, must not be fetched
-            refresh_pools(&[t_a, t_b], &["acc/a"], &state_bg, None, None).unwrap()
+            observe_with_hooks(
+                &[t_a, t_b],
+                &state_bg,
+                |t| if t.pool == "acc/a" { 0 } else { t.max_age_secs },
+                None,
+                None,
+                |_, _| Ok(()),
+                |_, _| Ok(()),
+                &HashSet::new(),
+            )
+            .unwrap()
         });
 
         // Wait until worker finished its initial cache read and started fetching `acc/a`.

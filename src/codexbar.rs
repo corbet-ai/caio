@@ -1,4 +1,4 @@
-//! Adapter and parser for adopted `CodexBarCLI` (`usage --format json` and `dashboard`).
+//! Adapter and parser for adopted `CodexBarCLI` (`usage --format json`).
 //!
 //! Security rules:
 //! - Observer-provided labels and error messages are NEVER carried into output.
@@ -170,67 +170,6 @@ pub fn parse_usage_json(stdout: &str) -> Result<Vec<ProviderReading>, ErrorInfo>
     Ok(out)
 }
 
-/// Parse `CodexBarCLI dashboard --no-cost --identity redacted` (schemaVersion 1).
-pub fn parse_dashboard_json(stdout: &str) -> Result<Vec<ProviderReading>, ErrorInfo> {
-    let val: Value =
-        serde_json::from_str(stdout.trim()).map_err(|_| ErrorInfo::unparsable(stdout.len()))?;
-    let Some(providers) = val.get("providers").and_then(Value::as_array) else {
-        return Err(ErrorInfo::unparsable(stdout.len()));
-    };
-    let mut out = Vec::new();
-    for p in providers {
-        let provider = p
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_owned();
-        let updated_at_epoch = p
-            .get("updatedAt")
-            .and_then(Value::as_str)
-            .and_then(time::parse_rfc3339);
-        let error = p
-            .get("error")
-            .filter(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()))
-            .map(classify_provider_error);
-        let mut windows = Vec::new();
-        if let Some(ws) = p.get("windows").and_then(Value::as_array) {
-            for w in ws {
-                let left = w
-                    .get("remainingPercent")
-                    .and_then(Value::as_f64)
-                    .or_else(|| {
-                        w.get("usedPercent")
-                            .and_then(Value::as_f64)
-                            .map(|u| 100.0 - u)
-                    })
-                    .filter(|v| v.is_finite())
-                    .map(round1);
-                let resets_at_epoch = w
-                    .get("resetAt")
-                    .or_else(|| w.get("resetsAt"))
-                    .and_then(Value::as_str)
-                    .and_then(time::parse_rfc3339);
-                let meter = w
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .and_then(classify_codexbar_meter);
-                windows.push(ParsedWindow {
-                    meter,
-                    left,
-                    resets_at_epoch,
-                });
-            }
-        }
-        out.push(ProviderReading {
-            provider,
-            updated_at_epoch,
-            windows,
-            error,
-        });
-    }
-    Ok(out)
-}
-
 fn window_from_usage_obj(w: &Value, default_meter: Option<MeterKind>) -> Option<ParsedWindow> {
     let used = w.get("usedPercent").and_then(Value::as_f64);
     let rem = w.get("remainingPercent").and_then(Value::as_f64);
@@ -311,54 +250,5 @@ mod tests {
         let bad = "not json";
         let err = parse_usage_json(bad).unwrap_err();
         assert_eq!(err, ErrorInfo::unparsable(bad.len()));
-    }
-
-    #[test]
-    fn parses_codexbar_dashboard_v1_json() {
-        let json = r#"{
-          "schemaVersion": 1,
-          "providers": [{
-            "id": "codex",
-            "source": "oauth",
-            "updatedAt": "2026-12-20T19:42:35Z",
-            "windows": [
-              {"kind": "session", "label": "alice@example.com", "usedPercent": 71, "remainingPercent": 29, "resetAt": "2026-12-20T20:41:41Z"},
-              {"kind": "weekly", "label": "Weekly", "usedPercent": 11, "remainingPercent": 89, "resetAt": "garbage"}
-            ],
-            "error": null
-          }]
-        }"#;
-        let rows = parse_dashboard_json(json).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].windows[0].left, Some(29.0));
-        assert_eq!(
-            rows[0].windows[0]
-                .resets_at_epoch
-                .map(time::format_rfc3339)
-                .as_deref(),
-            Some("2026-12-20T20:41:41Z")
-        );
-        assert_eq!(rows[0].windows[1].left, Some(89.0));
-        assert_eq!(rows[0].windows[1].resets_at_epoch, None);
-    }
-
-    #[test]
-    fn dashboard_used_percent_is_not_clamped() {
-        let json = r#"{
-          "schemaVersion": 1,
-          "providers": [{
-            "id": "claude",
-            "windows": [
-              {"kind": "session", "usedPercent": -10},
-              {"kind": "weekly", "usedPercent": 150},
-              {"kind": "session", "usedPercent": 60}
-            ],
-            "error": null
-          }]
-        }"#;
-        let rows = parse_dashboard_json(json).unwrap();
-        assert_eq!(rows[0].windows[0].left, Some(110.0));
-        assert_eq!(rows[0].windows[1].left, Some(-50.0));
-        assert_eq!(rows[0].windows[2].left, Some(40.0));
     }
 }
