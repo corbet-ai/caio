@@ -7,6 +7,10 @@ slot state (`slots.json`); the file lock is shared with the `cais` slots. A read
 is as old as the question: a plan can take 20 seconds to answer, and what others used
 up meanwhile may be missing in it.
 
+The cache holds the last reading only. Every reading that was taken is also added to
+`quota.jsonl`, one line each, in the form of a `PoolObservation` of `SCHEMA.md`: how fast a plan is
+used up, and when it was used unlike before, shows only in many of them.
+
 ## The `caio` command
 
 ```

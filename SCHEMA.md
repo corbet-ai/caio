@@ -9,6 +9,8 @@ tracked by a per-pool sequence number (`seq`) incremented under the lock at ever
 cache stores only numeric balances, sequence numbers, parsed Unix epochs, and fixed enums; labels
 and RFC 3339 timestamps are always derived at read-out.
 
+`<state_dir>/quota.jsonl` keeps every reading that was taken, one `PoolObservation` a line.
+
 ## Top-level object
 
 | Field | Type | Description |

@@ -31,21 +31,14 @@ fn classify_codexbar_meter(raw: &str) -> Option<MeterKind> {
     }
 }
 
-/// Locate `CodexBarCLI` (checking `CAI_CODEXBAR_BIN`, `<repo>/.tools/codexbar/CodexBarCLI`, then
-/// `PATH`).
-pub fn find_binary(repo_root: Option<&std::path::Path>) -> Option<PathBuf> {
+/// Locate `CodexBarCLI`: what `CAI_CODEXBAR_BIN` names, or else the one on `PATH`.
+pub fn find_binary() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("CAI_CODEXBAR_BIN")
         && !explicit.trim().is_empty()
     {
         let p = PathBuf::from(explicit);
         if p.is_file() {
             return Some(p);
-        }
-    }
-    if let Some(root) = repo_root {
-        let local = root.join(".tools/codexbar/CodexBarCLI");
-        if local.is_file() {
-            return Some(local);
         }
     }
     if let Ok(path) = std::env::var("PATH") {

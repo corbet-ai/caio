@@ -12,7 +12,7 @@ pub mod codexbar;
 pub mod local_stats;
 pub use caih::time;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -322,6 +322,11 @@ pub fn cache_path(state_dir: &Path) -> PathBuf {
     state_dir.join("observe-cache.json")
 }
 
+/// Path of the readings taken so far, one `PoolObservation` a line.
+pub fn history_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("quota.jsonl")
+}
+
 /// Path of the single exclusive lock file guarding both `observe-cache.json` and `slots.json`.
 pub fn state_lock_path(state_dir: &Path) -> PathBuf {
     state_dir.join(STATE_LOCK_FILE)
@@ -619,12 +624,11 @@ pub fn observe_all(
     state_dir: &Path,
     max_age_secs: u64,
     timeout_override: Option<u64>,
-    repo_root: Option<&Path>,
 ) -> Result<ObservationSnapshot> {
     let young = |_: &PoolTarget, kept: &CachedPool, now: u64| {
         max_age_secs > 0 && now.saturating_sub(kept.observed_epoch) <= max_age_secs
     };
-    observe(targets, state_dir, young, timeout_override, repo_root)
+    observe(targets, state_dir, young, timeout_override)
 }
 
 /// Observe every pool in `targets`. `serves` says of the reading kept for a pool, and the time now,
@@ -638,7 +642,6 @@ pub fn observe<F>(
     state_dir: &Path,
     serves: F,
     timeout_override: Option<u64>,
-    repo_root: Option<&Path>,
 ) -> Result<ObservationSnapshot>
 where
     F: Fn(&PoolTarget, &CachedPool, u64) -> bool,
@@ -661,17 +664,27 @@ where
         (to_ask, seqs)
     };
 
-    let read = fetch_targets(&to_ask, timeout_override, repo_root);
+    let read = fetch_targets(&to_ask, timeout_override);
 
     let lock = StateLock::acquire(state_dir)?;
     let mut cache = lock.load_cache()?;
     cache.schema_version = CACHE_SCHEMA_VERSION;
+    let mut taken = HashSet::new();
     for ((pool, entry), seq) in read.into_iter().zip(seqs) {
-        cache.publish_entry_if_seq(pool, seq, entry);
+        let read = entry.source != ObserverKind::None;
+        if cache.publish_entry_if_seq(pool.clone(), seq, entry) && read {
+            taken.insert(pool);
+        }
     }
     lock.save_cache(&cache)?;
     // Always return values read directly from the cache under the lock AFTER the write.
-    Ok(materialize_snapshot(targets, &cache))
+    let snapshot = materialize_snapshot(targets, &cache);
+    // The cache forgets a reading with the next one, and how fast a plan is used up shows only in
+    // many of them.
+    for reading in snapshot.pools.iter().filter(|p| taken.contains(&p.pool)) {
+        caih::append_record(&history_path(state_dir), &serde_json::to_string(reading)?)?;
+    }
+    Ok(snapshot)
 }
 
 /// Whether `entry` is the marker of [`CacheFile::mark_unknown`].
@@ -688,7 +701,7 @@ enum FetchKey {
     OpencodeStats,
 }
 
-fn fetch_key(t: &PoolTarget, repo_root: Option<&Path>) -> Option<(FetchKey, Vec<String>, u64)> {
+fn fetch_key(t: &PoolTarget) -> Option<(FetchKey, Vec<String>, u64)> {
     let secs = t.observer.timeout_secs.max(1);
     match t.observer.kind {
         ObserverKind::None => None,
@@ -706,7 +719,7 @@ fn fetch_key(t: &PoolTarget, repo_root: Option<&Path>) -> Option<(FetchKey, Vec<
         }
         ObserverKind::Codexbar => {
             let provider = t.observer.provider.clone()?;
-            let bin = codexbar::find_binary(repo_root)?;
+            let bin = codexbar::find_binary()?;
             let argv = vec![
                 bin.to_string_lossy().into_owned(),
                 "usage".into(),
@@ -770,11 +783,10 @@ struct FetchOutcome {
 fn fetch_targets(
     targets: &[&PoolTarget],
     timeout_override: Option<u64>,
-    repo_root: Option<&Path>,
 ) -> Vec<(String, CachedPool)> {
     let mut unique: Vec<(FetchKey, Vec<String>, u64)> = Vec::new();
     for t in targets {
-        if let Some((key, argv, default_secs)) = fetch_key(t, repo_root)
+        if let Some((key, argv, default_secs)) = fetch_key(t)
             && !unique.iter().any(|(k, _, _)| k == &key)
         {
             unique.push((key, argv, timeout_override.unwrap_or(default_secs)));
@@ -806,7 +818,7 @@ fn fetch_targets(
     let fallback_now = now_secs();
     targets
         .iter()
-        .map(|t| interpret_target(t, &raw_results, repo_root, fallback_now))
+        .map(|t| interpret_target(t, &raw_results, fallback_now))
         .collect()
 }
 
@@ -855,21 +867,20 @@ fn binding_window(windows: &[WindowReading]) -> (Option<f64>, Option<String>) {
 fn interpret_target(
     t: &PoolTarget,
     raw: &HashMap<FetchKey, FetchOutcome>,
-    repo_root: Option<&Path>,
     fallback_now: u64,
 ) -> (String, CachedPool) {
     if t.observer.kind == ObserverKind::None {
         return (t.pool.clone(), base_cached(t, fallback_now));
     }
 
-    if t.observer.kind == ObserverKind::Codexbar && codexbar::find_binary(repo_root).is_none() {
+    if t.observer.kind == ObserverKind::Codexbar && codexbar::find_binary().is_none() {
         let mut entry = base_cached(t, fallback_now);
         entry.status = ObservationStatus::Error;
         entry.error = Some(ErrorInfo::new(ErrorKind::ObserverMissingBinary));
         return (t.pool.clone(), entry);
     }
 
-    let Some((key, _, _)) = fetch_key(t, repo_root) else {
+    let Some((key, _, _)) = fetch_key(t) else {
         let mut entry = base_cached(t, fallback_now);
         entry.status = ObservationStatus::Error;
         entry.error = Some(ErrorInfo::new(ErrorKind::ObserverMisconfigured));
@@ -1074,7 +1085,7 @@ mod tests {
             target("acc/gemini", "Gemini Models", &cmd),
             target("acc/claude", "Claude and GPT models", &cmd),
         ];
-        let snap1 = observe_all(&targets, dir.path(), 0, None, None).unwrap();
+        let snap1 = observe_all(&targets, dir.path(), 0, None).unwrap();
         assert_eq!(snap1.schema_version, 1);
         assert_eq!(snap1.pools.len(), 2);
         assert_eq!(snap1.pools[0].left, Some(40.0));
@@ -1098,7 +1109,7 @@ mod tests {
             1
         );
 
-        let snap2 = observe_all(&targets, dir.path(), 3600, None, None).unwrap();
+        let snap2 = observe_all(&targets, dir.path(), 3600, None).unwrap();
         assert_eq!(snap2.pools[0].left, Some(40.0));
         assert_eq!(
             std::fs::read_to_string(&counter).unwrap().lines().count(),
@@ -1125,7 +1136,7 @@ mod tests {
                 timeout_secs: 10,
             },
         };
-        let snap = observe_all(&[t], dir.path(), 0, None, None).unwrap();
+        let snap = observe_all(&[t], dir.path(), 0, None).unwrap();
         assert_eq!(snap.pools[0].status, ObservationStatus::NoMeter);
         assert_eq!(snap.pools[0].source, "none");
         assert_eq!(snap.pools[0].left, None);
@@ -1148,7 +1159,7 @@ mod tests {
                 "sleep 0.25; printf 'G1\\tW\\t55%%\\t2026-12-27T00:00:00Z\\n'",
             );
             b1.wait();
-            observe_all(&[t1], &s1, 0, None, None).unwrap();
+            observe_all(&[t1], &s1, 0, None).unwrap();
         });
 
         let s2 = state.clone();
@@ -1160,7 +1171,7 @@ mod tests {
                 "sleep 0.05; printf 'G2\\tW\\t88%%\\t2026-12-27T00:00:00Z\\n'",
             );
             b2.wait();
-            observe_all(&[t2], &s2, 0, None, None).unwrap();
+            observe_all(&[t2], &s2, 0, None).unwrap();
         });
 
         h1.join().unwrap();
@@ -1184,60 +1195,26 @@ mod tests {
         let not_a_dir = dir.path().join("blocker");
         std::fs::write(&not_a_dir, "file").unwrap();
         let t = target("acc/p1", "G1", "printf 'G1\\tW\\t50%%\\t\\n'");
-        let res = observe_all(&[t], &not_a_dir, 0, None, None);
+        let res = observe_all(&[t], &not_a_dir, 0, None);
         assert!(res.is_err(), "expected cache save error, got {res:?}");
     }
 
     #[test]
-    fn old_provider_reading_keeps_true_age_and_observed_never_exceeds_generated() {
-        // Finding 11 regression: provider updatedAt 1200s ago must yield age_secs >= 1200 (never 0)
-        // and observed_at <= generated_at.
+    fn a_reading_that_was_taken_is_kept_and_one_from_the_cache_is_not_kept_again() {
         let dir = tempfile::tempdir().unwrap();
-        let fake_bin = dir.path().join(".tools/codexbar/CodexBarCLI");
-        std::fs::create_dir_all(fake_bin.parent().unwrap()).unwrap();
-        let old_epoch = now_secs().saturating_sub(1200);
-        let old_ts = time::format_rfc3339(old_epoch);
-        let script = format!(
-            "#!/usr/bin/env sh\nsleep 1\nprintf '%s' '[{{\"provider\":\"claude\",\"usage\":{{\"primary\":{{\"usedPercent\":20,\"resetsAt\":\"2026-12-27T00:00:00Z\"}},\"updatedAt\":\"{old_ts}\"}}}}]'\n"
-        );
-        std::fs::write(&fake_bin, script).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&fake_bin).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&fake_bin, perms).unwrap();
+        let t = target("acc/p", "G", "printf 'G\\tW\\t80%%\\t\\n'");
+        for max_age_secs in [0, 3600, 0] {
+            observe_all(std::slice::from_ref(&t), dir.path(), max_age_secs, None).unwrap();
         }
-
-        let t = PoolTarget {
-            account: "claude-main".into(),
-            vendor: "anthropic".into(),
-            pool: "claude-main/session".into(),
-            unit: "percent".into(),
-            capacity: 100.0,
-            protected_reserve: 25.0,
-            max_age_secs: 900,
-            observer: ObserverConfig {
-                kind: ObserverKind::Codexbar,
-                provider: Some("claude".into()),
-                group: None,
-                argv: vec![],
-                timeout_secs: 10,
-            },
-        };
-
-        let snap = observe_all(&[t], dir.path(), 0, None, Some(dir.path())).unwrap();
-        let gen_ep = time::parse_rfc3339(&snap.generated_at).unwrap();
-        let obs_ep = time::parse_rfc3339(&snap.pools[0].observed_at).unwrap();
+        let kept = std::fs::read_to_string(history_path(dir.path())).unwrap();
+        let kept: Vec<PoolObservation> = kept
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(kept.len(), 2, "{kept:?}");
         assert!(
-            obs_ep <= gen_ep,
-            "observed_at ({obs_ep}) exceeded generated_at ({gen_ep})"
-        );
-        assert_eq!(snap.pools[0].age_secs, gen_ep - obs_ep);
-        assert!(
-            snap.pools[0].age_secs >= 1200,
-            "expected age >= 1200 for old provider reading, got {}",
-            snap.pools[0].age_secs
+            kept.iter()
+                .all(|r| r.pool == "acc/p" && r.left == Some(80.0))
         );
     }
 
@@ -1250,7 +1227,7 @@ mod tests {
             "G",
             "sleep 1; printf 'G\\tW\\t90%%\\t2026-12-27T00:00:00Z\\n'",
         );
-        let snap = observe_all(&[t], dir.path(), 0, None, None).unwrap();
+        let snap = observe_all(&[t], dir.path(), 0, None).unwrap();
         let gen_ep = time::parse_rfc3339(&snap.generated_at).unwrap();
         let obs_ep = time::parse_rfc3339(&snap.pools[0].observed_at).unwrap();
         assert_eq!(snap.pools[0].age_secs, gen_ep - obs_ep);
@@ -1263,7 +1240,7 @@ mod tests {
         let state = dir.path();
         let says = |left: u8| target("acc/p", "G", &format!("printf 'G\\tW\\t{left}%%\\t\\n'"));
         let look = |left, serves: bool| {
-            let seen = observe(&[says(left)], state, |_, _, _| serves, None, None).unwrap();
+            let seen = observe(&[says(left)], state, |_, _, _| serves, None).unwrap();
             seen.pools[0].left
         };
         assert_eq!(look(80, true), Some(80.0), "nothing was kept yet");
@@ -1335,7 +1312,7 @@ mod tests {
             "G1",
             "printf 'G1\\tToolLabelSecret\\t60%%\\t2026-12-27T00:00:00Z\\n'",
         );
-        let snap1 = observe_all(std::slice::from_ref(&t1), dir.path(), 3600, None, None).unwrap();
+        let snap1 = observe_all(std::slice::from_ref(&t1), dir.path(), 3600, None).unwrap();
         let dumped1 = serde_json::to_string(&snap1).unwrap();
         assert!(!dumped1.contains("alice@example.com"), "{dumped1}");
         assert!(!dumped1.contains("invalid-reset-secret"), "{dumped1}");
@@ -1356,7 +1333,7 @@ mod tests {
         assert!(!disk_raw.contains("2026-12-27T00:00:00Z"), "{disk_raw}");
 
         // Subsequent cache-hit read-out must derive label and canonical RFC 3339 reset from id + epoch.
-        let snap2 = observe_all(&[t1], dir.path(), 3600, None, None).unwrap();
+        let snap2 = observe_all(&[t1], dir.path(), 3600, None).unwrap();
         assert_eq!(snap2.pools[0].left, Some(60.0));
         assert_eq!(snap2.pools[0].windows[0].label, "acc/p1#1");
         assert_eq!(
@@ -1414,7 +1391,7 @@ mod tests {
             );
             let t_b = target("acc/b", "GB", "exit 99"); // cached, must not be fetched
             let only_a = |t: &PoolTarget, _: &CachedPool, _| t.pool != "acc/a";
-            observe(&[t_a, t_b], &state_bg, only_a, None, None).unwrap()
+            observe(&[t_a, t_b], &state_bg, only_a, None).unwrap()
         });
 
         // Wait until worker finished its initial cache read and started fetching `acc/a`.
@@ -1515,7 +1492,7 @@ mod tests {
                     release_bg.display(),
                 ),
             );
-            observe_all(&[t], &state_bg, 0, None, None).unwrap()
+            observe_all(&[t], &state_bg, 0, None).unwrap()
         });
 
         let wait_deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -1558,7 +1535,7 @@ mod tests {
         );
 
         let t_next = target("acc/p", "G", "printf 'G\\tW\\t25%%\\t\\n'");
-        let next_snap = observe_all(&[t_next], &state, 0, None, None).unwrap();
+        let next_snap = observe_all(&[t_next], &state, 0, None).unwrap();
         assert_eq!(next_snap.pools[0].left, Some(25.0));
         let lock = StateLock::acquire(&state).unwrap();
         assert_eq!(lock.load_cache().unwrap().pool_seq("acc/p"), 3);
@@ -1572,7 +1549,7 @@ mod tests {
             target("google-main/gemini-models", "Gemini Models", cmd),
             target("google-main/claude-and-gpt", "Claude and GPT models", cmd),
         ];
-        let snap1 = observe_all(&targets, dir.path(), 0, None, None).unwrap();
+        let snap1 = observe_all(&targets, dir.path(), 0, None).unwrap();
         assert_eq!(snap1.pools[0].windows.len(), 2);
         assert_eq!(snap1.pools[0].windows[0].meter, Some(MeterKind::Week));
         assert_eq!(snap1.pools[0].windows[0].left, Some(93.0));
@@ -1590,7 +1567,7 @@ mod tests {
         assert!(disk.contains("\"five-hour\""), "{disk}");
 
         // Cache hit preserves structured meters.
-        let snap2 = observe_all(&targets, dir.path(), 3600, None, None).unwrap();
+        let snap2 = observe_all(&targets, dir.path(), 3600, None).unwrap();
         assert_eq!(snap2.pools[0].windows[0].meter, Some(MeterKind::Week));
         assert_eq!(snap2.pools[0].windows[1].meter, Some(MeterKind::FiveHour));
         assert_eq!(snap2.pools[1].windows[0].meter, Some(MeterKind::Week));

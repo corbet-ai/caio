@@ -257,7 +257,7 @@ fn run(cli: Cli) -> Result<()> {
             json,
         } => {
             let targets = load_targets(&targets)?;
-            let snapshot = observe_all(&targets, &state_dir, max_age, timeout, None)?;
+            let snapshot = observe_all(&targets, &state_dir, max_age, timeout)?;
             if json {
                 return emit(&format!("{}\n", serde_json::to_string_pretty(&snapshot)?));
             }

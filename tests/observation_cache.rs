@@ -72,7 +72,7 @@ printf 'G1\\tWeekly Limit Remaining\\t85%%\\t2099-01-01T00:00:00Z\\nG1\\tFive Ho
     let targets = vec![target];
 
     // Seed a baseline entry so all of them contend on an existing seq.
-    let seeded = observe_all(&targets, &state, 0, None, None).unwrap();
+    let seeded = observe_all(&targets, &state, 0, None).unwrap();
     assert_eq!(seeded.pools.len(), 1);
     assert_eq!(seeded.pools[0].status, ObservationStatus::Ok);
 
@@ -128,7 +128,7 @@ printf 'G1\\tWeekly Limit Remaining\\t85%%\\t2099-01-01T00:00:00Z\\nG1\\tFive Ho
                     lock.save_cache(&cache).unwrap();
                 }
                 // A look that began before the reading became void does not bring it back.
-                let snap = observe_all(&targets_w, &state_w, 0, None, None).unwrap();
+                let snap = observe_all(&targets_w, &state_w, 0, None).unwrap();
                 assert_eq!(snap.pools[0].pool, "acc/g1");
                 assert!(matches!(
                     snap.pools[0].status,
@@ -161,7 +161,7 @@ printf 'G1\\tWeekly Limit Remaining\\t85%%\\t2099-01-01T00:00:00Z\\nG1\\tFive Ho
     drop(lock);
 
     // However it ended, whoever comes next knows what is left.
-    observe_all(&targets, &state, 900, None, None).unwrap();
+    observe_all(&targets, &state, 900, None).unwrap();
     let cached = read_cached_pool(&state, "acc/g1", now_secs())
         .unwrap()
         .expect("pool entry must exist");
@@ -252,7 +252,7 @@ fn quota_refusal_marks_offer_exhausted_until_reset_and_recovers_after_expiry() {
     // Recovery after expiry: once pruned/expired, a fresh observation can be cached and read back.
     let obs_cmd = "printf 'G1\\tWeekly Limit Remaining\\t55%%\\t2099-01-01T00:00:00Z\\n'";
     let target = agy_target("acc/g1", "G1", obs_cmd);
-    let snap = observe_all(&[target], &state, 0, None, None).unwrap();
+    let snap = observe_all(&[target], &state, 0, None).unwrap();
     assert_eq!(snap.pools[0].status, ObservationStatus::Ok);
     assert_eq!(snap.pools[0].left, Some(55.0));
 

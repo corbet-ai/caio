@@ -259,6 +259,16 @@ fn codexbar_comes_from_the_path_not_from_the_current_directory() {
 }
 
 #[test]
+fn a_reading_is_as_old_as_its_provider_says() {
+    let read = caio::time::format_rfc3339(caio::now_secs() - 1200);
+    let pool = codexbar_pool(&format!(
+        r#"[{{"provider":"claude","usage":{{"primary":{{"usedPercent":20}},"updatedAt":"{read}"}}}}]"#
+    ));
+    assert_eq!(pool["left"], 80.0, "{pool}");
+    assert!(pool["age_secs"].as_u64().unwrap() >= 1200, "{pool}");
+}
+
+#[test]
 fn a_percentage_outside_the_scale_is_no_balance() {
     for key in ["remainingPercent", "usedPercent"] {
         for value in [150, -10] {
