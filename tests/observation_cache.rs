@@ -1,7 +1,6 @@
 //! Observation contract tests moved/adapted from `corbet-ai/cai/tests/step3.rs` items 1-2.
 //! These pin the cache/lock contract from `SCHEMA.md` against `caio` alone (no `cais`/`caim`).
 
-use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::{
@@ -13,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use caio::{
     ErrorKind, ObservationStatus, ObserverConfig, ObserverKind, PoolTarget, StateLock, observe_all,
-    observe_with_hooks, read_cached_pool,
+    read_cached_pool,
 };
 
 fn now_secs() -> u64 {
@@ -52,9 +51,8 @@ fn agy_target(pool: &str, group: &str, cmd: &str) -> PoolTarget {
 }
 
 #[test]
-fn concurrent_refresh_and_settle_never_poison_cache_or_regress_pool_seq() {
-    // Adapted from step3 item 1: concurrent settlement/refresh on a metered pool must never leave
-    // observe-cache.json unparsable or with a regressed per-pool `seq`.
+fn looks_side_by_side_never_tear_the_cache_or_turn_its_order_back() {
+    // Others look at the same pool, and one of them learns that its reading is void.
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     let bin = dir.path().join("bin");
@@ -73,7 +71,7 @@ printf 'G1\\tWeekly Limit Remaining\\t85%%\\t2099-01-01T00:00:00Z\\nG1\\tFive Ho
     let target = agy_target("acc/g1", "G1", &cmd);
     let targets = vec![target];
 
-    // Seed a baseline entry so settle/refresh contend on an existing seq.
+    // Seed a baseline entry so all of them contend on an existing seq.
     let seeded = observe_all(&targets, &state, 0, None, None).unwrap();
     assert_eq!(seeded.pools.len(), 1);
     assert_eq!(seeded.pools[0].status, ObservationStatus::Ok);
@@ -123,37 +121,19 @@ printf 'G1\\tWeekly Limit Remaining\\t85%%\\t2099-01-01T00:00:00Z\\nG1\\tFive Ho
         workers.push(thread::spawn(move || {
             barrier_w.wait();
             for _ in 0..4 {
-                if i == 2 {
-                    // Refresh path (no force_unknown_on_conflict).
-                    let snap = observe_all(&targets_w, &state_w, 0, None, None).unwrap();
-                    assert_eq!(snap.pools[0].status, ObservationStatus::Ok);
-                } else {
-                    // Settle path: force re-observation of the pool and mark unknown on conflict.
-                    let force: HashSet<String> = ["acc/g1".to_owned()].into();
-                    let snap = observe_with_hooks(
-                        &targets_w,
-                        &state_w,
-                        |t| {
-                            if force.contains(&t.pool) {
-                                0
-                            } else {
-                                t.max_age_secs
-                            }
-                        },
-                        None,
-                        None,
-                        |_, _| Ok(()),
-                        |_, _| Ok(()),
-                        &force,
-                    )
-                    .unwrap();
-                    assert_eq!(snap.pools[0].pool, "acc/g1");
-                    // A settle must never leave the pool missing; it ends up ok or explicitly unknown.
-                    assert!(matches!(
-                        snap.pools[0].status,
-                        ObservationStatus::Ok | ObservationStatus::Error
-                    ));
+                if i == 0 {
+                    let lock = StateLock::acquire(&state_w).unwrap();
+                    let mut cache = lock.load_cache().unwrap();
+                    cache.mark_unknown("acc/g1", now_secs());
+                    lock.save_cache(&cache).unwrap();
                 }
+                // A look that began before the reading became void does not bring it back.
+                let snap = observe_all(&targets_w, &state_w, 0, None, None).unwrap();
+                assert_eq!(snap.pools[0].pool, "acc/g1");
+                assert!(matches!(
+                    snap.pools[0].status,
+                    ObservationStatus::Ok | ObservationStatus::Error
+                ));
             }
         }));
     }
@@ -180,6 +160,8 @@ printf 'G1\\tWeekly Limit Remaining\\t85%%\\t2099-01-01T00:00:00Z\\nG1\\tFive Ho
     );
     drop(lock);
 
+    // However it ended, whoever comes next knows what is left.
+    observe_all(&targets, &state, 900, None, None).unwrap();
     let cached = read_cached_pool(&state, "acc/g1", now_secs())
         .unwrap()
         .expect("pool entry must exist");

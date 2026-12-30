@@ -1,6 +1,7 @@
 //! `caio`: one reading of what is left on every account's quota pool, cached with its age.
 //!
-//! No background timer: readings are taken on demand (`observe_all`) and refreshed after runs.
+//! No background timer: readings are taken on demand (`observe_all`), and a reading is as old as the
+//! question: what was used up while a plan answered may be missing in it.
 //! Distinct observer commands run once in parallel. Both `observe-cache.json` and `slots.json` are
 //! guarded by ONE exclusive file lock (`state.lock`). Order is a per-pool sequence number (`seq`)
 //! incremented under the lock at every publish; no decision compares timestamps for order, and
@@ -11,7 +12,7 @@ pub mod codexbar;
 pub mod local_stats;
 pub use caih::time;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -345,8 +346,14 @@ impl StateLock {
             .truncate(false)
             .open(&path)
             .with_context(|| format!("cannot open state lock {}", path.display()))?;
-        file.lock()
-            .with_context(|| format!("cannot lock {}", path.display()))?;
+        // A signal ends the wait for a lock. Giving up here would leave the slots of a harness
+        // that ran as they are; whoever is asked to stop does so after this step.
+        loop {
+            match file.lock() {
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                done => break done.with_context(|| format!("cannot lock {}", path.display()))?,
+            }
+        }
         Ok(Self {
             state_dir: state_dir.to_path_buf(),
             file,
@@ -614,211 +621,63 @@ pub fn observe_all(
     timeout_override: Option<u64>,
     repo_root: Option<&Path>,
 ) -> Result<ObservationSnapshot> {
-    observe_with_hooks(
-        targets,
-        state_dir,
-        |_| max_age_secs,
-        timeout_override,
-        repo_root,
-        |_, _| Ok(()),
-        |_, _| Ok(()),
-        &HashSet::new(),
-    )
+    let young = |_: &PoolTarget, kept: &CachedPool, now: u64| {
+        max_age_secs > 0 && now.saturating_sub(kept.observed_epoch) <= max_age_secs
+    };
+    observe(targets, state_dir, young, timeout_override, repo_root)
 }
 
-const MAX_SETTLE_RETRIES: usize = 4;
-
-fn fnv1a64_hex(s: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}")
-}
-
-/// Per-pool settlement locks acquired in canonical sorted order strictly BEFORE `StateLock`.
-/// Serializes concurrent `settle_refresh` callers on the same pool so they never collide on
-/// `seq` and poison the pool to `ObserverRefreshFailed`, while still allowing unrelated pools
-/// to settle in parallel and allowing `StateLock` to remain unheld during observer I/O.
-struct SettleLocks {
-    files: Vec<File>,
-}
-
-impl SettleLocks {
-    fn acquire(state_dir: &Path, pools: &HashSet<String>) -> Result<Self> {
-        let mut sorted: Vec<&str> = pools.iter().map(String::as_str).collect();
-        sorted.sort_unstable();
-        let lock_dir = state_dir.join("locks");
-        fs::create_dir_all(&lock_dir)
-            .with_context(|| format!("cannot create settle lock dir {}", lock_dir.display()))?;
-        let mut files = Vec::with_capacity(sorted.len());
-        for pool in sorted {
-            let path = lock_dir.join(format!("settle-{}.lock", fnv1a64_hex(pool)));
-            let file = OpenOptions::new()
-                .create(true)
-                .read(true)
-                .write(true)
-                .truncate(false)
-                .open(&path)
-                .with_context(|| format!("cannot open settle lock {}", path.display()))?;
-            file.lock()
-                .with_context(|| format!("cannot lock {}", path.display()))?;
-            files.push(file);
-        }
-        Ok(Self { files })
-    }
-}
-
-impl Drop for SettleLocks {
-    fn drop(&mut self) {
-        for file in self.files.iter().rev() {
-            let _ = file.unlock();
-        }
-    }
-}
-
-fn is_unknown_refresh_failure(entry: &CachedPool) -> bool {
-    entry.status == ObservationStatus::Error
-        && entry.error == Some(ErrorInfo::new(ErrorKind::ObserverRefreshFailed))
-}
-
-/// Core locked observation/settlement driver shared by `caio` and `cais`.
+/// Observe every pool in `targets`. `serves` says of the reading kept for a pool, and the time now,
+/// whether it is still good enough; the other pools are asked. The marker of a reading that is
+/// void ([`CacheFile::mark_unknown`]) never is, where there is a command to ask.
 ///
-/// - When settling (`!force_unknown_on_conflict.is_empty()`), acquires per-pool `SettleLocks`
-///   in sorted order strictly BEFORE `StateLock` so concurrent settlements on the same pool
-///   serialize instead of colliding on `seq` and poisoning the cache.
-/// - Phase 1 (under `StateLock`): run `before_read` (e.g. reap dead holders), determine which
-///   pools need fetching (never serving a cached `ObserverRefreshFailed` marker as fresh), and
-///   record each pool's `base_seq`.
-/// - Phase 2 (outside `StateLock`): run distinct observer commands in parallel.
-/// - Phase 3 (under `StateLock`): reload cache, run `before_read`, publish fetched entries whose
-///   `seq` still equals `base_seq`. If a concurrent non-settle publish changed `seq` for a
-///   consumed pool, drop `StateLock` (keeping `SettleLocks` held) and retry up to
-///   `MAX_SETTLE_RETRIES` times before falling back to `mark_unknown`.
-/// - After the loop settles, persist any dirty changes, run `after_write` (e.g. release
-///   reservations — ONLY after cache write succeeds), and return the materialized snapshot.
-#[allow(clippy::too_many_arguments)]
-pub fn observe_with_hooks<F, B, A>(
+/// Nobody waits for these commands: the lock is held before and after them, not meanwhile. A
+/// reading that somebody else publishes in between stays, and is what comes back for that pool.
+pub fn observe<F>(
     targets: &[PoolTarget],
     state_dir: &Path,
-    max_age_for: F,
+    serves: F,
     timeout_override: Option<u64>,
     repo_root: Option<&Path>,
-    mut before_read: B,
-    mut after_write: A,
-    force_unknown_on_conflict: &HashSet<String>,
 ) -> Result<ObservationSnapshot>
 where
-    F: Fn(&PoolTarget) -> u64,
-    B: FnMut(&StateLock, &mut CacheFile) -> Result<()>,
-    A: FnMut(&StateLock, &CacheFile) -> Result<()>,
+    F: Fn(&PoolTarget, &CachedPool, u64) -> bool,
 {
-    // Lock hierarchy: SettleLocks -> StateLock (never reverse).
-    let _settle_locks = if force_unknown_on_conflict.is_empty() {
-        None
-    } else {
-        Some(SettleLocks::acquire(state_dir, force_unknown_on_conflict)?)
-    };
-
-    let max_attempts = if force_unknown_on_conflict.is_empty() {
-        1
-    } else {
-        1 + MAX_SETTLE_RETRIES
-    };
-
-    let mut written_pools: HashSet<String> = HashSet::new();
-    let mut retry_pools: HashSet<String> = HashSet::new();
-
-    for attempt in 0..max_attempts {
-        let (to_fetch, base_seqs) = {
-            let lock = StateLock::acquire(state_dir)?;
-            let mut cache = lock.load_cache()?;
-            before_read(&lock, &mut cache)?;
-
-            let check_now = now_secs();
-            let mut to_fetch: Vec<&PoolTarget> = Vec::new();
-            let mut base_seqs: HashMap<String, u64> = HashMap::new();
-
-            for t in targets {
-                if attempt > 0 {
-                    if !retry_pools.contains(&t.pool) {
-                        continue;
-                    }
-                } else {
-                    let limit = max_age_for(t);
-                    if limit > 0
-                        && let Some(cached) = cache.entries.get(&t.pool)
-                    {
-                        let recoverable_unknown = is_unknown_refresh_failure(cached)
-                            && t.observer.kind != ObserverKind::None;
-                        let age = check_now.saturating_sub(cached.observed_epoch);
-                        if !recoverable_unknown && age <= limit {
-                            continue;
-                        }
-                    }
-                }
-                base_seqs.insert(t.pool.clone(), cache.pool_seq(&t.pool));
-                to_fetch.push(t);
-            }
-
-            if attempt == 0 && to_fetch.is_empty() && force_unknown_on_conflict.is_empty() {
-                after_write(&lock, &cache)?;
-                let snap = materialize_snapshot(targets, &cache);
-                return Ok(snap);
-            }
-            (to_fetch, base_seqs)
-        };
-
-        let fetched = if to_fetch.is_empty() {
-            Vec::new()
-        } else {
-            fetch_targets(&to_fetch, timeout_override, repo_root)
-        };
-
+    let (to_ask, seqs) = {
         let lock = StateLock::acquire(state_dir)?;
-        let mut cache = lock.load_cache()?;
-        cache.schema_version = CACHE_SCHEMA_VERSION;
-        before_read(&lock, &mut cache)?;
-
-        let mut remaining_conflicts: HashSet<String> = HashSet::new();
-        let mut cache_dirty = false;
-        for (pool, entry) in fetched {
-            let expected = base_seqs.get(&pool).copied().unwrap_or(0);
-            if cache.publish_entry_if_seq(pool.clone(), expected, entry) {
-                written_pools.insert(pool);
-                cache_dirty = true;
-            } else if force_unknown_on_conflict.contains(&pool) {
-                remaining_conflicts.insert(pool);
-            }
+        let cache = lock.load_cache()?;
+        let now = now_secs();
+        let is_known = |t: &&PoolTarget| {
+            cache.entries.get(&t.pool).is_some_and(|kept| {
+                let void = is_void(kept) && t.observer.kind != ObserverKind::None;
+                !void && serves(t, kept, now)
+            })
+        };
+        let to_ask: Vec<&PoolTarget> = targets.iter().filter(|t| !is_known(t)).collect();
+        if to_ask.is_empty() {
+            return Ok(materialize_snapshot(targets, &cache));
         }
+        let seqs: Vec<u64> = to_ask.iter().map(|t| cache.pool_seq(&t.pool)).collect();
+        (to_ask, seqs)
+    };
 
-        if !remaining_conflicts.is_empty() && attempt + 1 < max_attempts {
-            if cache_dirty {
-                lock.save_cache(&cache)?;
-            }
-            drop(lock);
-            retry_pools = remaining_conflicts;
-            continue;
-        }
+    let read = fetch_targets(&to_ask, timeout_override, repo_root);
 
-        for pool in force_unknown_on_conflict {
-            if !written_pools.contains(pool) {
-                cache.mark_unknown(pool, now_secs());
-                cache_dirty = true;
-            }
-        }
-
-        if cache_dirty || !force_unknown_on_conflict.is_empty() {
-            lock.save_cache(&cache)?;
-        }
-        after_write(&lock, &cache)?;
-
-        // Always return values read directly from the cache under the lock AFTER the write.
-        return Ok(materialize_snapshot(targets, &cache));
+    let lock = StateLock::acquire(state_dir)?;
+    let mut cache = lock.load_cache()?;
+    cache.schema_version = CACHE_SCHEMA_VERSION;
+    for ((pool, entry), seq) in read.into_iter().zip(seqs) {
+        cache.publish_entry_if_seq(pool, seq, entry);
     }
+    lock.save_cache(&cache)?;
+    // Always return values read directly from the cache under the lock AFTER the write.
+    Ok(materialize_snapshot(targets, &cache))
+}
 
-    unreachable!("observe_with_hooks always returns on the final attempt")
+/// Whether `entry` is the marker of [`CacheFile::mark_unknown`].
+fn is_void(entry: &CachedPool) -> bool {
+    entry.status == ObservationStatus::Error
+        && entry.error == Some(ErrorInfo::new(ErrorKind::ObserverRefreshFailed))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -902,7 +761,9 @@ fn command_exists_on_path(name: &str) -> bool {
 }
 
 struct FetchOutcome {
-    completed_at: u64,
+    /// When the command was started. It takes up to 23 seconds, and nobody can tell when within
+    /// them the provider counted.
+    asked_at: u64,
     result: std::result::Result<Outcome, ErrorInfo>,
 }
 
@@ -925,6 +786,7 @@ fn fetch_targets(
             .into_iter()
             .map(|(key, argv, secs)| {
                 scope.spawn(move || {
+                    let asked_at = now_secs();
                     let result = proc::run(&Spec {
                         argv: &argv,
                         cwd: None,
@@ -934,14 +796,7 @@ fn fetch_targets(
                         stdin_file: None,
                     })
                     .map_err(|_| ErrorInfo::new(ErrorKind::StartFailed));
-                    let completed_at = now_secs();
-                    (
-                        key,
-                        FetchOutcome {
-                            completed_at,
-                            result,
-                        },
-                    )
+                    (key, FetchOutcome { asked_at, result })
                 })
             })
             .collect();
@@ -1028,7 +883,7 @@ fn interpret_target(
         return (t.pool.clone(), entry);
     };
 
-    let mut entry = base_cached(t, outcome.completed_at);
+    let mut entry = base_cached(t, outcome.asked_at);
 
     let out = match &outcome.result {
         Ok(o) => o,
@@ -1106,7 +961,7 @@ fn interpret_target(
                         return (t.pool.clone(), entry);
                     }
                     if let Some(provider_ep) = p.updated_at_epoch {
-                        entry.observed_epoch = provider_ep.min(outcome.completed_at);
+                        entry.observed_epoch = provider_ep.min(outcome.asked_at);
                     }
                     // A reset time alone is no meter.
                     entry.status = if binding_left(&p.windows).is_some() {
@@ -1387,8 +1242,8 @@ mod tests {
     }
 
     #[test]
-    fn slow_observer_sets_generated_at_after_completion() {
-        // Finding 11 regression: a slow observer must not end up with observed_at > generated_at.
+    fn a_reading_is_as_old_as_the_question() {
+        // What was used up while the plan answered may be missing in it.
         let dir = tempfile::tempdir().unwrap();
         let t = target(
             "acc/slow",
@@ -1398,11 +1253,29 @@ mod tests {
         let snap = observe_all(&[t], dir.path(), 0, None, None).unwrap();
         let gen_ep = time::parse_rfc3339(&snap.generated_at).unwrap();
         let obs_ep = time::parse_rfc3339(&snap.pools[0].observed_at).unwrap();
-        assert!(
-            obs_ep <= gen_ep,
-            "observed_at {obs_ep} > generated_at {gen_ep}"
-        );
         assert_eq!(snap.pools[0].age_secs, gen_ep - obs_ep);
+        assert!(snap.pools[0].age_secs >= 1, "{:?}", snap.pools[0]);
+    }
+
+    #[test]
+    fn the_caller_says_whether_a_kept_reading_serves_and_a_void_one_never_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        let says = |left: u8| target("acc/p", "G", &format!("printf 'G\\tW\\t{left}%%\\t\\n'"));
+        let look = |left, serves: bool| {
+            let seen = observe(&[says(left)], state, |_, _, _| serves, None, None).unwrap();
+            seen.pools[0].left
+        };
+        assert_eq!(look(80, true), Some(80.0), "nothing was kept yet");
+        assert_eq!(look(70, true), Some(80.0));
+        assert_eq!(look(60, false), Some(60.0));
+
+        let lock = StateLock::acquire(state).unwrap();
+        let mut cache = lock.load_cache().unwrap();
+        cache.mark_unknown("acc/p", now_secs());
+        lock.save_cache(&cache).unwrap();
+        drop(lock);
+        assert_eq!(look(50, true), Some(50.0));
     }
 
     #[test]
@@ -1540,17 +1413,8 @@ mod tests {
                 ),
             );
             let t_b = target("acc/b", "GB", "exit 99"); // cached, must not be fetched
-            observe_with_hooks(
-                &[t_a, t_b],
-                &state_bg,
-                |t| if t.pool == "acc/a" { 0 } else { t.max_age_secs },
-                None,
-                None,
-                |_, _| Ok(()),
-                |_, _| Ok(()),
-                &HashSet::new(),
-            )
-            .unwrap()
+            let only_a = |t: &PoolTarget, _: &CachedPool, _| t.pool != "acc/a";
+            observe(&[t_a, t_b], &state_bg, only_a, None, None).unwrap()
         });
 
         // Wait until worker finished its initial cache read and started fetching `acc/a`.

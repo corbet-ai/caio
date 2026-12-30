@@ -1,10 +1,11 @@
 # caio
 
 Observation: one reading of what is left on every account's quota pool, cached
-with its age. There is no background timer: readings are taken on demand and
-refreshed after runs and evaluations, then stored in `observe-cache.json`
-under the shared `state.lock` that also guards the slot state
-(`slots.json`); the file lock is shared with the `cais` slots.
+with its age. There is no background timer: readings are taken on demand, then
+stored in `observe-cache.json` under the shared `state.lock` that also guards the
+slot state (`slots.json`); the file lock is shared with the `cais` slots. A reading
+is as old as the question: a plan can take 20 seconds to answer, and what others used
+up meanwhile may be missing in it.
 
 ## The `caio` command
 

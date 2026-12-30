@@ -1,8 +1,8 @@
 # `cai quota --json` Schema (v1)
 
 This JSON document is the single observation interface consumed by the desktop bar, web boards, and
-the optimiser. No background timer runs inside `cai`: readings are taken on demand (`cai quota`)
-and refreshed after runs and evaluations, then cached in `<state_dir>/observe-cache.json` (internal
+the optimiser. No background timer runs inside `cai`: readings are taken on demand, by `cai quota` or
+by an order that has to know what is left, then cached in `<state_dir>/observe-cache.json` (internal
 cache schema version `2`; older versions are discarded on load, never migrated) under the shared
 exclusive file lock (`<state_dir>/state.lock`) that also guards `<state_dir>/slots.json`. Order is
 tracked by a per-pool sequence number (`seq`) incremented under the lock at every publish. The
@@ -29,7 +29,7 @@ and RFC 3339 timestamps are always derived at read-out.
 | `protected_reserve` | number | Minimum remaining balance reservations must never dip below. |
 | `left` | number \| null | Binding (lowest) remaining balance across `windows`, or `null` when unavailable. |
 | `resets_at` | string \| null | Canonical RFC 3339 UTC reset time of the binding window (or first window with one when none has `left`), or `null` if absent or unparsable. |
-| `observed_at` | string (RFC 3339 UTC) | Effective time of the reading (`min(provider_updated_at, fetch_completed_at)` when provider reports a valid timestamp, otherwise `fetch_completed_at`). |
+| `observed_at` | string (RFC 3339 UTC) | Effective time of the reading: when the plan was asked, not when it had answered (`min(provider_updated_at, asked_at)` when the provider reports a valid timestamp, otherwise `asked_at`). |
 | `age_secs` | integer | Exact seconds elapsed: `generated_at - observed_at`. |
 | `source` | string | Reader that produced the reading: `codexbar`, `agy-usage`, `ccusage`, `opencode-stats`, `command`, or `none`. |
 | `status` | string | One of `ok`, `no_meter`, `activity_only`, `error`. |
