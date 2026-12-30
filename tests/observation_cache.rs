@@ -194,7 +194,7 @@ printf 'G1\\tWeekly Limit Remaining\\t85%%\\t2099-01-01T00:00:00Z\\nG1\\tFive Ho
 fn quota_refusal_marks_offer_exhausted_until_reset_and_recovers_after_expiry() {
     // Adapted from step3 item 2 (observation-side contract only): a quota refusal marks the offer
     // exhausted until reset/retry window, blocks while active, and recovers after expiry.
-    // The full "skip without spending an attempt" path through cai run/ledger is re-proven in
+    // The full "skip without spending an attempt" path through cai job climb/ledger is re-proven in
     // slice 04; this pins the cache/lock contract in caio alone.
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");

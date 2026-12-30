@@ -1,0 +1,161 @@
+#!/usr/bin/env -S python3 -I
+"""What is left of a plan whose program tells it to nobody but the person in front of it.
+
+    plan-limits codex               from the session files Codex keeps
+    plan-limits claude [ACCOUNT]    from what Claude Code last told its status line
+    plan-limits keep                that status line command: keeps what it is told, shows nothing
+
+Prints one line per window, with tabs: plan, window, percent LEFT, reset. This is what caio's
+`command` observer reads.
+
+Nothing is asked over the network and no key is touched. Both programs get the numbers with every
+answer of a model, so a reading is as new as the last answer on this computer. A window whose reset
+has passed since then is full again. What another computer used of the same plan is not in it: keep a
+reserve for that.
+"""
+
+import fcntl
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+HOME = Path(os.environ["HOME"])
+CODEX = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
+KEPT = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / "caio/claude"
+
+# How much of the end of a session file is searched. Codex writes the limits after every answer.
+TAIL = 8 * 1024 * 1024
+
+CLAUDE_WINDOWS = {"five_hour": "5 hour", "seven_day": "weekly"}
+
+
+def show(plan, windows):
+    """Lines for windows given as (name, percent used, epoch of the reset)."""
+    for name, used, resets_at in windows:
+        if resets_at <= time.time():
+            print(plan, name, "100%", "", sep="\t")
+            continue
+        reset = datetime.fromtimestamp(resets_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        print(plan, name, f"{min(100.0, max(0.0, 100.0 - used)):g}%", reset, sep="\t")
+
+
+def codex_reading(path):
+    """The last limits in a session file, as (time, windows), or None."""
+    with open(path, "rb") as file:
+        size = file.seek(0, os.SEEK_END)
+        file.seek(max(0, size - TAIL))
+        lines = file.read().split(b"\n")
+    for line in reversed(lines):
+        if b'"rate_limits":{' not in line:
+            continue
+        try:
+            event = json.loads(line)
+            limits = event["payload"]["rate_limits"]
+            # A model with limits of its own has another name here.
+            if limits.get("limit_id") not in (None, "codex"):
+                continue
+            windows = [
+                (codex_window(w["window_minutes"]), float(w["used_percent"]), int(w["resets_at"]))
+                for w in (limits.get("primary"), limits.get("secondary"))
+                if w
+            ]
+            said = datetime.fromisoformat(event["timestamp"]).timestamp()
+        except (ValueError, KeyError, TypeError):
+            continue  # cut off at the start of what was read, or not of this form
+        if windows:
+            return said, windows
+    return None
+
+
+def codex_window(minutes):
+    return {300: "5 hour", 1440: "daily", 10080: "weekly"}.get(minutes, f"{minutes} minutes")
+
+
+def codex():
+    files = [(path.stat().st_mtime, path) for path in CODEX.glob("sessions/*/*/*/rollout-*.jsonl")]
+    best = None
+    for changed, path in sorted(files, reverse=True):
+        # Sessions run side by side, so the newest file need not hold the newest reading. One that
+        # was last changed before the best reading was said cannot hold a newer one.
+        if best and changed < best[0]:
+            break
+        found = codex_reading(path)
+        if found and (best is None or found[0] > best[0]):
+            best = found
+    if best is None:
+        sys.exit(f"plan-limits: no session of Codex below {CODEX} says what is left")
+    show("Codex", best[1])
+
+
+def kept(account):
+    try:
+        return json.loads((KEPT / f"{account}.json").read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def claude(account):
+    windows = kept(account)
+    if not windows:
+        sys.exit(
+            f"plan-limits: nothing kept for the Claude account {account}: "
+            "`plan-limits keep` has to be the status line command of Claude Code"
+        )
+    show("Claude", [(CLAUDE_WINDOWS[key], w["used"], w["resets_at"]) for key, w in windows.items()])
+
+
+def newer(old, new):
+    """The better of two readings of one window. Every open session tells its own, and an idle one
+    repeats what it heard an hour ago. Within a window usage only rises, so the higher one is newer.
+    """
+    if old is None or new["resets_at"] > old["resets_at"] + 60:
+        return new
+    if new["resets_at"] < old["resets_at"] - 60:
+        return old
+    return max(old, new, key=lambda window: window["used"])
+
+
+def keep(account):
+    said = json.load(sys.stdin).get("rate_limits") or {}
+    new = {
+        key: {"used": float(window["used_percentage"]), "resets_at": int(window["resets_at"])}
+        for key, window in said.items()
+        if key in CLAUDE_WINDOWS and window
+    }
+    if not new:
+        return  # before the first answer of a session, or no plan behind it
+    KEPT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(KEPT / f".{account}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        old = kept(account)
+        windows = old | {key: newer(old.get(key), window) for key, window in new.items()}
+        if windows != old:
+            # Claude Code ends a status line command that is overtaken by the next one: the file is
+            # replaced as a whole, and what is left of a try is written over by the next.
+            half = KEPT / f".{account}.tmp"
+            half.write_text(json.dumps(windows))
+            half.replace(KEPT / f"{account}.json")
+
+
+def main():
+    words = sys.argv[1:]
+    # Each Claude account has a config directory; its name is the name of the account here.
+    here = Path(os.environ.get("CLAUDE_CONFIG_DIR") or "default").name
+    match words:
+        case ["codex"]:
+            codex()
+        case ["claude"]:
+            claude(here)
+        case ["claude", account] if re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", account):
+            claude(account)
+        case ["keep"]:
+            keep(here)
+        case _:
+            sys.exit("usage: plan-limits codex | claude [ACCOUNT] | keep")
+
+
+main()

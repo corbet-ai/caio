@@ -1,7 +1,7 @@
-# `cai observe --json` Schema (v1)
+# `cai quota --json` Schema (v1)
 
 This JSON document is the single observation interface consumed by the desktop bar, web boards, and
-the optimiser. No background timer runs inside `cai`: readings are taken on demand (`cai observe`)
+the optimiser. No background timer runs inside `cai`: readings are taken on demand (`cai quota`)
 and refreshed after runs and evaluations, then cached in `<state_dir>/observe-cache.json` (internal
 cache schema version `2`; older versions are discarded on load, never migrated) under the shared
 exclusive file lock (`<state_dir>/state.lock`) that also guards `<state_dir>/slots.json`. Order is

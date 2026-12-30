@@ -157,7 +157,7 @@ pub struct WindowReading {
     pub resets_at: Option<String>,
 }
 
-/// Stable JSON record for a single pool in `cai observe --json`.
+/// Stable JSON record for a single pool in `cai quota --json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PoolObservation {
     pub account: String,
@@ -178,7 +178,7 @@ pub struct PoolObservation {
     pub error: Option<ErrorInfo>,
 }
 
-/// Top-level JSON document emitted by `cai observe --json`.
+/// Top-level JSON document emitted by `cai quota --json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObservationSnapshot {
     pub schema_version: u32,
