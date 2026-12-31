@@ -20,9 +20,13 @@ caio cache-status [--state-dir DIR] [--json]
 
 `observe` reads every pool in the targets file and keeps the readings in the
 cache. `--max-age` reuses a cached reading no older than that (default `0`: read
-anew); `--timeout` replaces each observer's own time limit. With `--json` it
-prints the observation snapshot of `SCHEMA.md`, otherwise a table. A pool that
-could not be read is reported in the output and does not fail the command.
+anew). With `--json` it prints the observation snapshot of `SCHEMA.md`, otherwise a table.
+A pool that could not be read is reported in the output and does not fail the command.
+
+A command that ends with an error is asked once more, because one broken connection is enough for
+that. Its time limit (`timeout_secs`, 300 if not named, or `--timeout` for all of them) is only
+there for a command that would never end: cut off while it still works, it leaves the plan unknown,
+and an order is refused although there is enough.
 
 `cache-status` runs no observer, takes no lock and creates nothing. It shows the cached readings
 with their age and the offers marked exhausted; with `--json` it prints the
@@ -45,7 +49,7 @@ appear only once:
     "unit": "percent",
     "capacity": 100,
     "protected_reserve": 15,
-    "observer": { "kind": "command", "argv": ["read-quota"], "timeout_secs": 25 }
+    "observer": { "kind": "command", "argv": ["read-quota"] }
   }
 ]
 ```

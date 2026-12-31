@@ -73,12 +73,17 @@ pub struct ObserverConfig {
     pub group: Option<String>,
     #[serde(default)]
     pub argv: Vec<String>,
+    /// The longest the command may take, in seconds.
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
 }
 
+/// Only for a command that would never end. One that is merely slow has to be waited for: without
+/// its answer nobody knows what is left, and an order is refused although there is enough. The
+/// former 25 seconds did that on every busy machine. `agy usage` itself gives a dead line up after
+/// two minutes, so no command that still works comes near this.
 fn default_timeout_secs() -> u64 {
-    25
+    300
 }
 
 /// One pool target passed to the observer.
@@ -780,6 +785,14 @@ struct FetchOutcome {
     result: std::result::Result<Outcome, ErrorInfo>,
 }
 
+impl FetchOutcome {
+    /// Whether the command ended by itself and said that it failed.
+    fn failed(&self) -> bool {
+        let ended = self.result.as_ref();
+        ended.is_ok_and(|out| !out.timed_out && out.code != Some(0))
+    }
+}
+
 fn fetch_targets(
     targets: &[&PoolTarget],
     timeout_override: Option<u64>,
@@ -798,17 +811,28 @@ fn fetch_targets(
             .into_iter()
             .map(|(key, argv, secs)| {
                 scope.spawn(move || {
-                    let asked_at = now_secs();
-                    let result = proc::run(&Spec {
-                        argv: &argv,
-                        cwd: None,
-                        timeout: Duration::from_secs(secs),
-                        env: &[],
-                        env_unset: &[],
-                        stdin_file: None,
-                    })
-                    .map_err(|_| ErrorInfo::new(ErrorKind::StartFailed));
-                    (key, FetchOutcome { asked_at, result })
+                    let ask = || {
+                        let asked_at = now_secs();
+                        let result = proc::run(&Spec {
+                            argv: &argv,
+                            cwd: None,
+                            timeout: Duration::from_secs(secs),
+                            env: &[],
+                            env_unset: &[],
+                            stdin_file: None,
+                        })
+                        .map_err(|_| ErrorInfo::new(ErrorKind::StartFailed));
+                        FetchOutcome { asked_at, result }
+                    };
+                    let mut answer = ask();
+                    // `agy usage` ends at the first connection that breaks and does not try again
+                    // itself. Without this second try one short interruption leaves the plan
+                    // unknown, and every order that needs it is refused. A command that ran out
+                    // of its time is not asked again: it has hung for minutes already.
+                    if answer.failed() {
+                        answer = ask();
+                    }
+                    (key, answer)
                 })
             })
             .collect();
@@ -1216,6 +1240,33 @@ mod tests {
             kept.iter()
                 .all(|r| r.pool == "acc/p" && r.left == Some(80.0))
         );
+    }
+
+    #[test]
+    fn a_plan_is_asked_once_more_after_an_error_and_never_a_third_time() {
+        let dir = tempfile::tempdir().unwrap();
+        // One line per question.
+        let asked = dir.path().join("asked");
+        let read = |then: &str, secs: u64| {
+            let _ = std::fs::remove_file(&asked);
+            let command = format!("echo >> {}; {then}", asked.display());
+            let mut plan = target("acc/a", "GA", &command);
+            plan.observer.timeout_secs = secs;
+            let seen = observe_all(&[plan], &dir.path().join("state"), 0, None).unwrap();
+            let kind = seen.pools[0].error.map(|e| e.kind);
+            let times = std::fs::read(&asked).unwrap().len();
+            (seen.pools[0].left, kind, times)
+        };
+        let answer = "printf 'GA\\tW\\t50%%\\t2026-12-27T00:00:00Z\\n'";
+        let breaks_once = format!(
+            "[ $(wc -l < {}) -gt 1 ] || exit 1; {answer}",
+            asked.display()
+        );
+
+        assert_eq!(read(answer, 60), (Some(50.0), None, 1));
+        assert_eq!(read(&breaks_once, 60), (Some(50.0), None, 2));
+        assert_eq!(read("exit 1", 60), (None, Some(ErrorKind::NonZeroExit), 2));
+        assert_eq!(read("sleep 60", 1), (None, Some(ErrorKind::TimedOut), 1));
     }
 
     #[test]
