@@ -12,7 +12,7 @@ pub mod codexbar;
 pub mod local_stats;
 pub use caih::time;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -190,6 +190,11 @@ pub struct ObservationSnapshot {
     pub schema_version: u32,
     pub generated_at: String,
     pub pools: Vec<PoolObservation>,
+    /// What the command of a pool said on its way to an error, by pool: why nobody knows what is
+    /// left, and often what to do about it. For the person who asked just now and for nobody
+    /// else: it is another program's text and may hold anything, so it goes into no file.
+    #[serde(skip)]
+    pub said: BTreeMap<String, String>,
 }
 
 /// Structured record of an offer temporarily exhausted by a source refusal (no free text).
@@ -584,6 +589,7 @@ pub fn materialize_snapshot(targets: &[PoolTarget], cache: &CacheFile) -> Observ
         schema_version: SCHEMA_VERSION,
         generated_at: time::format_rfc3339(generated_epoch),
         pools,
+        said: BTreeMap::new(),
     }
 }
 
@@ -669,7 +675,7 @@ where
         (to_ask, seqs)
     };
 
-    let read = fetch_targets(&to_ask, timeout_override);
+    let (read, said) = fetch_targets(&to_ask, timeout_override);
 
     let lock = StateLock::acquire(state_dir)?;
     let mut cache = lock.load_cache()?;
@@ -683,7 +689,8 @@ where
     }
     lock.save_cache(&cache)?;
     // Always return values read directly from the cache under the lock AFTER the write.
-    let snapshot = materialize_snapshot(targets, &cache);
+    let mut snapshot = materialize_snapshot(targets, &cache);
+    snapshot.said = said;
     // The cache forgets a reading with the next one, and how fast a plan is used up shows only in
     // many of them.
     for reading in snapshot.pools.iter().filter(|p| taken.contains(&p.pool)) {
@@ -791,12 +798,20 @@ impl FetchOutcome {
         let ended = self.result.as_ref();
         ended.is_ok_and(|out| !out.timed_out && out.code != Some(0))
     }
+
+    /// The last line a command that failed wrote about it.
+    fn last_words(&self) -> Option<&str> {
+        let out = self.result.as_ref().ok().filter(|_| self.failed())?;
+        let mut lines = out.stderr.lines().rev().map(str::trim);
+        lines.find(|line| !line.is_empty())
+    }
 }
 
+/// The reading of each pool, and what was said where one failed (see [`ObservationSnapshot::said`]).
 fn fetch_targets(
     targets: &[&PoolTarget],
     timeout_override: Option<u64>,
-) -> Vec<(String, CachedPool)> {
+) -> (Vec<(String, CachedPool)>, BTreeMap<String, String>) {
     let mut unique: Vec<(FetchKey, Vec<String>, u64)> = Vec::new();
     for t in targets {
         if let Some((key, argv, default_secs)) = fetch_key(t)
@@ -840,10 +855,16 @@ fn fetch_targets(
     });
 
     let fallback_now = now_secs();
-    targets
+    let read = targets
         .iter()
         .map(|t| interpret_target(t, &raw_results, fallback_now))
-        .collect()
+        .collect();
+    let said = targets.iter().filter_map(|t| {
+        let (key, _, _) = fetch_key(t)?;
+        let words = raw_results.get(&key)?.last_words()?;
+        Some((t.pool.clone(), words.to_owned()))
+    });
+    (read, said.collect())
 }
 
 fn base_cached(t: &PoolTarget, observed_epoch: u64) -> CachedPool {
@@ -1267,6 +1288,32 @@ mod tests {
         assert_eq!(read(&breaks_once, 60), (Some(50.0), None, 2));
         assert_eq!(read("exit 1", 60), (None, Some(ErrorKind::NonZeroExit), 2));
         assert_eq!(read("sleep 60", 1), (None, Some(ErrorKind::TimedOut), 1));
+    }
+
+    #[test]
+    fn what_a_failed_command_says_is_told_and_goes_into_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let plans = [
+            target(
+                "acc/a",
+                "GA",
+                "echo first >&2; echo 'log in as Ada' >&2; echo >&2; exit 1",
+            ),
+            target(
+                "acc/b",
+                "GB",
+                "echo careful >&2; printf 'GB\\tW\\t50%%\\t\\n'",
+            ),
+        ];
+        let seen = observe_all(&plans, dir.path(), 0, None).unwrap();
+        // One that answered has nothing to explain.
+        let said = BTreeMap::from([("acc/a".to_owned(), "log in as Ada".to_owned())]);
+        assert_eq!(seen.said, said);
+        assert!(!serde_json::to_string(&seen).unwrap().contains("Ada"));
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            let kept = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            assert!(!kept.contains("Ada"), "{kept}");
+        }
     }
 
     #[test]

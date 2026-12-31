@@ -1,6 +1,6 @@
 [package]
 name = "caio"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 description = "Observation: quota and activity readings across accounts with age-tracked cache"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
@@ -12,7 +12,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_ignored = "0.1.14"
 serde_json = "1.0.157"
-caih = { git = "https://git.corbet.ch/corbet-ai/caih.git", rev = "ce69ece0cce3513c0e14bdf7cb7df6b32dc6b95d", version = "0.3.0" }
+caih = { git = "https://git.corbet.ch/corbet-ai/caih.git", rev = "08b9cfa05eff9a70513a392c39b948ffd03ef372", version = "0.4.0" }
 
 [dev-dependencies]
 tempfile = "3.27.0"
